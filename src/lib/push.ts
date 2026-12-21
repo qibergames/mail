@@ -1,5 +1,5 @@
 import { and, count, eq } from 'drizzle-orm'
-import webPush from 'web-push'
+import { sendNotification } from 'web-push'
 import { getDb } from '@/db'
 import { messages, pushSubscriptions } from '@/db/schema'
 import { createPushPayload } from './push-payload'
@@ -33,7 +33,7 @@ export async function sendNewMailPush(
   await Promise.allSettled(subscriptions.map(async (subscription) => {
     const payload = JSON.stringify(createPushPayload(subscription.locale, { ...message, mailboxId: message.mailboxId }, unread))
     try {
-      await webPush.sendNotification({
+      await sendNotification({
         endpoint: subscription.endpoint,
         keys: { p256dh: subscription.p256dh, auth: subscription.auth },
       }, payload, {
