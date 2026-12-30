@@ -57,6 +57,7 @@ describe('planAction', () => {
       undo: [{ ids: ['a'], changes: { status: 'received', folderId: null } }],
     })
     expect(plan([message('a', { folderId: 'f1' })], { type: 'folder', folderId: null }).apply).toEqual([{ ids: ['a'], changes: { folderId: null } }])
+    expect(plan([message('a', { folderId: 'f1' }), message('bb', { folderId: 'f2' })], { type: 'folder', folderId: null, from: 'f2' }).apply).toEqual([{ ids: ['bb'], changes: { folderId: null } }])
   })
 
   test('one patch covers the same change across conversations', () => {

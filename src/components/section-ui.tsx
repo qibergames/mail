@@ -2,7 +2,7 @@ import { Trans, useLingui } from '@lingui/react'
 import { Link } from '@tanstack/react-router'
 import type { LucideIcon } from 'lucide-react'
 import { AlertCircle, ArrowLeft, CheckCircle2, ChevronDown, Info, LoaderCircle, Pencil, Search, Trash2 } from 'lucide-react'
-import { useState } from 'react'
+import { useId, useState } from 'react'
 import { Button, IconButton } from './ui/button'
 import { Checkbox } from './ui/checkbox'
 import { Input } from './ui/input'
@@ -128,14 +128,17 @@ export function FilterInput({ value, onChange, label }: { value: string; onChang
 const fieldLabel = 'grid content-start gap-1.5 text-sm font-medium'
 
 export function Field({ label, icon: Icon, hint, className, ...props }: React.ComponentProps<typeof Input> & { label: string; icon?: LucideIcon; hint?: string }) {
+  const hintId = useId()
+  const input = <Input aria-describedby={hint ? hintId : undefined} className={Icon && 'pl-9'} {...props} />
   return (
-    <label className={cn(fieldLabel, className)}>
-      <Trans id={label} />
-      {Icon
-        ? <span className="relative"><Icon aria-hidden="true" className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" /><Input className="pl-9" {...props} /></span>
-        : <Input {...props} />}
-      {hint && <span className="text-xs font-normal text-pretty text-muted-foreground"><Trans id={hint} /></span>}
-    </label>
+    <div className={cn('grid content-start gap-1.5', className)}>
+      <label className={fieldLabel}>
+        <Trans id={label} />
+        {Icon ? <span className="relative"><Icon aria-hidden="true" className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />{input}</span> : input}
+      </label>
+      {/* Beside the label, not in it: a screen reader would read the hint as part of the field's name. */}
+      {hint && <p id={hintId} className="text-xs text-pretty text-muted-foreground"><Trans id={hint} /></p>}
+    </div>
   )
 }
 

@@ -54,7 +54,7 @@ function Movable({ slot, children }: { slot: HTMLElement | null; children: React
   return createPortal(children, host)
 }
 
-export function Composer({ mailboxes, mailboxId, draft, layout, slot, offset, onLayout, onDirty, onClose, onDiscard, onSent }: {
+export function Composer({ mailboxes, mailboxId, draft, layout, slot, offset, onLayout, onDirty, onDraftId, onClose, onDiscard, onSent }: {
   mailboxes: Array<ComposerMailbox>
   mailboxId: string
   draft: Draft
@@ -65,6 +65,8 @@ export function Composer({ mailboxes, mailboxId, draft, layout, slot, offset, on
   offset: number
   onLayout: (layout: ComposerLayout) => void
   onDirty: () => void
+  /** The draft now has an id on the server. */
+  onDraftId: (id: string) => void
   /** `kept` tells whether a draft of it stays behind. */
   onClose: (kept: boolean) => void
   onDiscard: (draft: Draft) => void
@@ -116,14 +118,21 @@ export function Composer({ mailboxes, mailboxId, draft, layout, slot, offset, on
   }, [draft.to, draft.id])
 
   function saveDraft(saved: typeof values) {
-    unsaved.current = false
     saving.current = saving.current.then(() => finished.current ? undefined : postDraft(saved))
   }
 
-  async function postDraft(saved: typeof values) {
+  async function postDraft(saved: typeof values): Promise<void> {
+    // Until this moment the edit counts as unsaved: a send that fails has to be able to fall back on it.
+    unsaved.current = false
     setSaveState('saving')
     const response = await fetch('/api/drafts', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: draftId.current, ...saved }) }).catch(() => null)
-    if (response?.ok) { draftId.current = (await response.json<{ id: string }>()).id; setSaveState('saved'); void mailStore.sync() } else { unsaved.current = true; setSaveState('idle') }
+    // The draft was thrown away together with its conversation; what is being written here becomes a new one.
+    if (response?.status === 404 && draftId.current) { draftId.current = undefined; return postDraft(saved) }
+    if (!response?.ok) { unsaved.current = true; setSaveState('idle'); return }
+    const { id } = await response.json<{ id: string }>()
+    if (draftId.current !== id) { draftId.current = id; onDraftId(id) }
+    setSaveState('saved')
+    void mailStore.sync()
   }
 
   useEffect(() => {
@@ -225,6 +234,8 @@ export function Composer({ mailboxes, mailboxId, draft, layout, slot, offset, on
         inline ? 'rounded-2xl border shadow-row' : 'fixed z-40 shadow-window max-md:inset-0! max-md:z-50 max-md:h-dvh',
         layout === 'docked' && 'bottom-0 h-[min(34rem,calc(100dvh-5rem))] w-[min(35rem,calc(100vw-2rem))] rounded-t-xl max-md:w-full max-md:rounded-none',
         expanded && 'inset-x-0 inset-y-[5dvh] mx-auto w-[min(60rem,calc(100%-4rem))] rounded-xl max-md:w-full max-md:rounded-none',
+        // For the moment between leaving a conversation and being folded down.
+        layout === 'inline' && !inline && 'hidden',
         minimized && 'bottom-0 h-10 w-64 rounded-t-xl max-md:inset-x-3! max-md:top-auto! max-md:bottom-0! max-md:h-12 max-md:w-auto',
       )}
     >

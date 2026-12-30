@@ -64,7 +64,15 @@ function store(key: string, value: string) {
   try { localStorage.setItem(key, value) } catch { /* storage unavailable */ }
 }
 
-type OpenComposer = { key: number; draft: Draft; layout: ComposerLayout; /** The conversation an inline reply belongs to. */ conversation?: string }
+type OpenComposer = {
+  key: number
+  draft: Draft
+  /** The saved draft it writes to, once there is one. */
+  draftId?: string
+  layout: ComposerLayout
+  /** The conversation an inline reply belongs to. */
+  conversation?: string
+}
 
 /** The mailbox. One instance stays mounted across all views, so a half-written message survives moving between them. */
 export function MailApp() {
@@ -198,6 +206,9 @@ export function MailApp() {
     return listed.find(holds) ?? conversationRows([thread], (message) => message.id === openId || (aside && message.status === own.status))[0]
   }, [openId, threads, listed])
   const openIndex = openRow ? rows.findIndex((row) => row.id === openRow.id) : -1
+  /** The conversation on screen right now, for work that finishes after someone may have moved on. */
+  const shownConversation = useRef<string | undefined>(undefined)
+  shownConversation.current = openRow?.id
 
   // A list of its own starts from the top with nothing selected.
   const listKey = [mailboxId, view, folderId, query].join()
@@ -271,14 +282,19 @@ export function MailApp() {
       return
     }
     const quiet = action.type === 'star' || action.type === 'unstar'
-    const whole = targets.every((row) => row.messages.length === (threads.find((thread) => thread.id === row.id)?.messages.length ?? 0) || row.messages.length > 1)
-    // Whatever takes a conversation out of the list also leaves it, unless only one of its messages was meant.
-    const leaving = !quiet && action.type !== 'read' && !(action.type === 'folder' && !action.folderId) && targets.some((row) => row.id === openRow?.id && row.messages.length === openRow.messages.length)
-    const next = split && leaving && action.type !== 'unread' ? rows.at(openIndex + 1) ?? (openIndex > 0 ? rows[openIndex - 1] : undefined) : undefined
+    // A single message can be acted on from inside its conversation; the rest of it then stays.
+    const shown = openRow && targets.find((row) => row.id === openRow.id)
+    const rest = shown ? openRow.messages.filter((message) => message.status !== 'draft' && !shown.messages.some((item) => item.id === message.id)) : []
+    const removes = !quiet && action.type !== 'read' && !(action.type === 'folder' && !action.folderId)
+    const next = split && action.type !== 'unread' ? rows.at(openIndex + 1) ?? (openIndex > 0 ? rows[openIndex - 1] : undefined) : undefined
     for (const patch of apply) void mailStore.update(patch.ids, patch.changes)
     if (!quiet) setSelectedIds((current) => new Set([...current].filter((id) => !targets.some((row) => row.id === id))))
-    if (leaving) { if (next) openMessage(next.latest.id, true); else closeConversation() }
-    const message = describe(action, targets.length, whole)
+    if (shown && removes) {
+      if (!rest.length) { if (next) openMessage(next.latest.id, true); else closeConversation() }
+      // The address must not go on naming a message that has just been thrown away.
+      else if (shown.messages.some((message) => message.id === openId)) openMessage(rest.at(-1)!.id, true)
+    }
+    const message = describe(action, targets.length, !rest.length)
     if (message) showSnackbar(message, { label: i18n._('Undo'), run: () => { for (const patch of undo) void mailStore.update(patch.ids, patch.changes) } })
   }
 
@@ -312,7 +328,7 @@ export function MailApp() {
         // A reply nobody has touched gives way to the next one; one with text moves out of the conversation.
         .filter((item) => !(conversation && item.layout === 'inline' && !edited.current.has(item.key)))
         .map((item): OpenComposer => (conversation && item.layout === 'inline') || item.layout === 'expanded' ? { ...item, layout: 'docked' } : item)
-      return arrange([...others, { key, draft, conversation, layout: conversation && isDesktop ? 'inline' : 'docked' }], key)
+      return arrange([...others, { key, draft, draftId: draft.id, conversation, layout: conversation && isDesktop ? 'inline' : 'docked' }], key)
     })
   }
   const setLayout = (key: number, next: ComposerLayout) => setComposers((current) => arrange(current.map((item) => item.key === key ? { ...item, layout: next } : item), key))
@@ -355,6 +371,7 @@ export function MailApp() {
   async function respond(mode: 'reply' | 'forward', target?: MessageSummary) {
     const message = target ?? openRow?.messages.filter((item) => item.status !== 'draft').at(-1)
     if (!message) return
+    const conversation = openRow?.id
     const quote = quoteForReply({ fromAddr: message.fromAddr, createdAt: message.createdAt, textBody: await bodyText(message.id) }, i18n.locale)
     const subject = message.subject ?? ''
     const outbound = message.direction === 'outbound'
@@ -366,14 +383,19 @@ export function MailApp() {
       replyTo: message.id,
       // Reply from the address the message reached, so a conversation on an alias stays on that alias.
       fromAddress: senderParts(outbound ? message.fromAddr : message.toAddr).address,
-    }, openRow?.id)
+      // Someone who has moved on while the quote was loading gets the reply in a window of its own.
+    }, conversation === shownConversation.current ? conversation : undefined)
   }
 
   async function editDraft(message: MessageSummary) {
-    const already = composers.find((item) => item.draft.id === message.id)
-    if (already) return setLayout(already.key, 'docked')
-    // A draft does not store what it answers, but its conversation still tells.
-    const answered = /^re:/i.test(message.subject ?? '') ? threads.find((thread) => thread.messages.some((item) => item.id === message.id))?.messages.filter((item) => item.status !== 'draft').at(-1) : undefined
+    const already = composers.find((item) => item.draftId === message.id)
+    if (already) return setLayout(already.key, already.layout === 'inline' ? 'inline' : 'docked')
+    // A draft does not store what it answers. Its conversation tells, but only mail exchanged with the same person counts:
+    // the answer names the message it replies to, and that is nobody else's business.
+    const to = senderParts(message.toAddr).address.toLowerCase()
+    const answered = /^re:/i.test(message.subject ?? '')
+      ? threads.find((thread) => thread.messages.some((item) => item.id === message.id))?.messages.filter((item) => item.status !== 'draft' && senderParts(item.direction === 'inbound' ? item.fromAddr : item.toAddr).address.toLowerCase() === to).at(-1)
+      : undefined
     compose({ id: message.id, to: message.toAddr, subject: message.subject ?? '', text: (await bodyText(message.id)) ?? '', replyTo: answered?.id })
   }
 
@@ -476,6 +498,7 @@ export function MailApp() {
       split={split}
       position={openIndex >= 0 ? { index: openIndex, total: rows.length } : null}
       ownAddresses={ownAddresses}
+      openDrafts={new Set(composers.map((item) => item.draftId))}
       replying={composers.some((item) => item.layout === 'inline' && item.conversation === openRow.id)}
       replySlot={setReplySlot}
       onClose={closeConversation}
@@ -532,10 +555,11 @@ export function MailApp() {
           mailboxId={mailboxId}
           draft={item.draft}
           layout={item.layout}
-          slot={replySlot}
+          slot={item.conversation === openRow?.id ? replySlot : null}
           offset={offsets[index]}
           onLayout={(next) => setLayout(item.key, next)}
           onDirty={() => edited.current.add(item.key)}
+          onDraftId={(draftId) => setComposers((current) => current.map((other) => other.key === item.key ? { ...other, draftId } : other))}
           onClose={(kept) => closed(item.key, kept)}
           onDiscard={(draft) => discarded(item.key, draft)}
           onSent={(messageId, scheduledAt) => sent(item.key, messageId, scheduledAt)}

@@ -631,4 +631,6 @@ export const messages = {
   'Signature, auto-reply': 'Aláírás, auto-válasz',
   'Import and export': 'Importálás és exportálás',
   Backups: 'Biztonsági mentések',
+  'Conversation actions': 'A beszélgetés műveletei',
+  'Only the owner of that mailbox can create rules for it.': 'Abban a postaládában csak a tulajdonosa hozhat létre szabályt.',
 }

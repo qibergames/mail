@@ -195,7 +195,9 @@ const blankRule: RuleDraft = { id: '', name: '', matchField: 'sender', matchOper
 function RulePage({ boxes, folders, rules, status, busy, prefill, update, remove }: { boxes: Array<Box>; folders: Array<FolderSettings>; rules: Array<Rule>; status: Status; busy: boolean; prefill?: { sender: string; mailboxId?: string }; update: Update; remove: (id: string) => Promise<void> }) {
   const { i18n } = useLingui()
   const [mailboxId, setMailboxId] = useMailboxChoice(boxes, prefill?.mailboxId)
-  const [editing, setEditing] = useState<RuleDraft | null>(() => prefill ? { ...blankRule, name: prefill.sender, matchValue: prefill.sender } : null)
+  // Mail in a mailbox shared by someone else: its rules are up to the owner, and must not end up in another mailbox.
+  const foreign = Boolean(prefill?.mailboxId) && !boxes.some((box) => box.id === prefill?.mailboxId)
+  const [editing, setEditing] = useState<RuleDraft | null>(() => prefill && !foreign ? { ...blankRule, name: prefill.sender, matchValue: prefill.sender } : null)
   const own = rules.filter((rule) => rule.mailboxId === mailboxId)
   const boxFolders = folders.filter((folder) => folder.mailboxId === mailboxId)
   const label = (labels: Record<string, string>, key: string) => i18n._(labels[key] ?? key)
@@ -203,7 +205,7 @@ function RulePage({ boxes, folders, rules, status, busy, prefill, update, remove
     <SectionHeader {...sectionDetails.rules} count={own.length}><Button onClick={() => setEditing(blankRule)}><Plus /><Trans id="New rule" /></Button></SectionHeader>
     <MailboxTabs mailboxes={boxes} value={mailboxId} onChange={setMailboxId} />
     <RuleDrafter mailboxId={mailboxId} onDraft={(draft) => setEditing({ ...blankRule, ...draft })} />
-    {!editing && <StatusBanner status={status} />}
+    {!editing && <StatusBanner status={status ?? (foreign ? { tone: 'error', text: i18n._('Only the owner of that mailbox can create rules for it.') } : null)} />}
     {own.length === 0
       ? <EmptyState icon={ListFilter}><Trans id="A rule files, flags or bins matching mail the moment it arrives." /></EmptyState>
       : <List>{own.map((rule) => {

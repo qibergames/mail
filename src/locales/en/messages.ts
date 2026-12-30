@@ -631,4 +631,6 @@ export const messages = {
   'Signature, auto-reply': 'Signature, auto-reply',
   'Import and export': 'Import and export',
   Backups: 'Backups',
+  'Conversation actions': 'Conversation actions',
+  'Only the owner of that mailbox can create rules for it.': 'Only the owner of that mailbox can create rules for it.',
 }

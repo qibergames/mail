@@ -31,4 +31,13 @@ describe('groupThreads', () => {
     expect(threads[1].latest.id).toBe('3')
     expect(threads[1].count).toBe(3)
   })
+
+  test('two people writing to us about the same subject stay apart, our answer joins the right one', () => {
+    const rows = [
+      m('1', { direction: 'inbound', fromAddr: 'anna@example.com', toAddr: 'me@example.com' }),
+      m('2', { direction: 'inbound', fromAddr: 'peter@example.com', toAddr: 'me@example.com', createdAt: '2026-09-05T00:02:00.000Z' }),
+      m('3', { direction: 'outbound', subject: 'Re: Teszt', fromAddr: 'me@example.com', toAddr: 'anna@example.com', createdAt: '2026-09-05T00:03:00.000Z' }),
+    ]
+    expect(groupThreads(rows).map((thread) => thread.messages.map((row) => row.id))).toEqual([['1', '3'], ['2']])
+  })
 })

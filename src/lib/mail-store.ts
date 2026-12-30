@@ -74,6 +74,13 @@ function transactionDone(transaction: IDBTransaction) {
   })
 }
 
+/** Runs something in one tab at a time, where the browser can arrange that. `work` handles its own failures. */
+async function exclusively(name: string, work: () => Promise<void>) {
+  if (typeof navigator === 'undefined' || !('locks' in navigator)) return work()
+  // So only the lock itself can fail, for example in a page that is being put away. Then it goes without.
+  await navigator.locks.request(name, work).catch(work)
+}
+
 class MailStore {
   private messages = new Map<string, MessageSummary>()
   private listeners = new Set<() => void>()
@@ -81,12 +88,13 @@ class MailStore {
   private cursor: number | null = null
   private syncPromise: Promise<void> | null = null
   private syncRequests = 0
-  private flushing: Promise<Set<string>> | null = null
+  private flushing: Promise<void> | null = null
   private flushRequests = 0
-  /** Messages with a change on its way to the server, and when the last one got there, counted in changes. */
+  /** Messages being changed right now, whose change has not made it into the outbox yet. */
   private changing = new Map<string, number>()
-  private changeCount = 0
-  private lastChange = new Map<string, number>()
+  /** Counts the changes that reached the server, and which of them concerned a message last. */
+  private sentCount = 0
+  private lastSent = new Map<string, number>()
   private started = false
   private threadCache = new Map<string, Array<Thread<MessageSummary>>>()
   version = 0
@@ -167,9 +175,9 @@ class MailStore {
     this.syncing = true
     this.emit()
     try {
-      // Local changes go first, so the delta already includes them. Whatever could not be sent stays as it is here.
-      const unsent = await this.flushOutbox()
-      const changesSoFar = this.changeCount
+      // Local changes go first, so the delta already includes them.
+      await this.flushOutbox()
+      const sentBefore = this.sentCount
       const response = await fetch(`/api/messages/sync${this.cursor ? `?since=${this.cursor}` : ''}`)
       if (response.status === 401) this.signedOut = true
       if (!response.ok) return
@@ -180,19 +188,22 @@ class MailStore {
         for (const [id, row] of this.messages) if (!row.mailboxId || !accessible.has(row.mailboxId)) { this.messages.delete(id); removed.push(id) }
       }
       for (const id of payload.deleted) if (this.messages.delete(id)) removed.push(id)
+      const waiting = new Set((await this.readOutbox()).flatMap((entry) => entry.ids))
       const changed: Array<MessageSummary> = []
+      let outdated = false
       for (const row of payload.messages) {
-        // The server learned of a change here only after it was asked, or not at all yet: its answer is out of date.
-        if (unsent.has(row.id) || this.changing.has(row.id) || (this.lastChange.get(row.id) ?? 0) > changesSoFar) continue
+        // The server had not heard of the latest change here when it answered, so what is on screen is newer.
+        if (waiting.has(row.id) || this.changing.has(row.id) || (this.lastSent.get(row.id) ?? 0) > sentBefore) { outdated = true; continue }
         this.messages.set(row.id, row)
         changed.push(row)
       }
-      this.cursor = payload.now
+      // What was passed over has to come again, so the next question starts from the same point.
+      if (!outdated) this.cursor = payload.now
       this.lastSyncedAt = Date.now()
       this.offline = false
       if (changed.length || removed.length) this.threadCache.clear()
       await this.persist(changed, removed)
-      if (payload.truncated && !payload.full) void this.sync()
+      if (payload.truncated && !payload.full && !outdated) void this.sync()
     } catch (error) {
       this.offline = typeof navigator !== 'undefined' && !navigator.onLine
       console.warn('Mail sync failed', error)
@@ -242,57 +253,48 @@ class MailStore {
     this.threadCache.clear()
     this.emit()
     await this.persist(changed, [])
-    const batches: Array<OutboxEntry> = []
-    for (let start = 0; start < ids.length; start += BATCH_SIZE) batches.push({ ids: ids.slice(start, start + BATCH_SIZE), changes, createdAt: Date.now() })
-    await this.enqueue(batches)
-    await this.flushOutbox()
-    this.changeCount += 1
+    await this.enqueue({ ids, changes, createdAt: Date.now() })
+    // From here on the outbox tells that the change is waiting.
     for (const id of ids) {
       const others = this.changing.get(id)! - 1
       if (others) this.changing.set(id, others)
       else this.changing.delete(id)
-      this.lastChange.set(id, this.changeCount)
     }
+    await this.flushOutbox()
   }
 
-  /** All batches of a change go in together, so a quick undo can never overtake part of it. */
-  private async enqueue(entries: Array<OutboxEntry>) {
+  private async enqueue(entry: OutboxEntry) {
     const db = await this.db()
-    if (!db) { this.memoryOutbox.push(...entries); return }
+    if (!db) { this.memoryOutbox.push(entry); return }
     try {
       const transaction = db.transaction('outbox', 'readwrite')
-      for (const entry of entries) transaction.objectStore('outbox').add(entry)
+      transaction.objectStore('outbox').add(entry)
       await transactionDone(transaction)
     } catch {
-      this.memoryOutbox.push(...entries)
+      this.memoryOutbox.push(entry)
     }
   }
 
   private memoryOutbox: Array<OutboxEntry> = []
 
-  /** Sends queued changes in order, including any made while this runs. Resolves to the messages whose change still waits. */
-  flushOutbox(): Promise<Set<string>> {
+  /** Sends queued changes in order, including any made while this runs. What fails stays queued for the next time. */
+  flushOutbox() {
     this.flushRequests += 1
-    this.flushing ??= this.runFlush()
+    // The outbox is shared by every open tab. Two of them sending the same entries could overtake each other.
+    this.flushing ??= exclusively('qibermail:outbox', () => this.runFlush())
     return this.flushing
   }
 
   private async runFlush() {
-    const waiting = new Set<string>()
     try {
       const db = await this.db()
       let handled: number
       do {
         handled = this.flushRequests
-        const stored: Array<OutboxEntry> = db ? await requestToPromise(db.transaction('outbox', 'readonly').objectStore('outbox').getAll() as IDBRequest<Array<OutboxEntry>>).catch(() => []) : []
-        const queue = [...stored, ...this.memoryOutbox]
-        for (const [index, entry] of queue.entries()) {
-          if (!(await this.send(entry))) {
-            for (const left of queue.slice(index)) for (const id of left.ids) waiting.add(id)
-            this.offline = true
-            this.emit()
-            return waiting
-          }
+        for (const entry of await this.readOutbox()) {
+          if (!(await this.send(entry))) { this.offline = true; this.emit(); return }
+          this.sentCount += 1
+          for (const id of entry.ids) this.lastSent.set(id, this.sentCount)
           if (entry.key !== undefined && db) {
             const transaction = db.transaction('outbox', 'readwrite')
             transaction.objectStore('outbox').delete(entry.key)
@@ -302,21 +304,39 @@ class MailStore {
           }
         }
       } while (handled !== this.flushRequests)
-      return waiting
+    } catch (error) {
+      console.warn('Queued changes could not be sent', error)
     } finally {
+      // In the same breath as the last look at flushRequests, so no request falls between two rounds.
       this.flushing = null
     }
   }
 
-  private async send(entry: OutboxEntry) {
+  private async readOutbox() {
+    const db = await this.db()
+    const stored: Array<OutboxEntry> = db ? await requestToPromise(db.transaction('outbox', 'readonly').objectStore('outbox').getAll() as IDBRequest<Array<OutboxEntry>>).catch(() => []) : []
+    return [...stored, ...this.memoryOutbox]
+  }
+
+  private async send({ ids, changes: { status, ...rest } }: OutboxEntry) {
     if (typeof fetch === 'undefined') return false
-    const changes = entry.changes.status && !SETTABLE_STATUSES.includes(entry.changes.status) ? { ...entry.changes, status: 'restore' } : entry.changes
+    const changes = status ? { ...rest, status: SETTABLE_STATUSES.includes(status) ? status : 'restore' } : rest
     try {
-      const response = entry.ids.length === 1
-        ? await fetch(`/api/messages/${entry.ids[0]}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(changes) })
-        : await fetch('/api/messages/bulk', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ids: entry.ids, ...changes }) })
-      // 4xx means the server rejected it for good (e.g. message gone); drop rather than retry forever.
-      return response.ok || (response.status >= 400 && response.status < 500)
+      for (let start = 0; start < ids.length; start += BATCH_SIZE) {
+        const batch = ids.slice(start, start + BATCH_SIZE)
+        const single = batch.length === 1
+        const response = await fetch(single ? `/api/messages/${batch[0]}` : '/api/messages/bulk', {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(single ? changes : { ids: batch, ...changes }),
+          // A request that hangs would hold up the outbox in every tab.
+          signal: AbortSignal.timeout(30_000),
+        })
+        // 4xx means the server rejected it for good (e.g. message gone); drop rather than retry forever. A session
+        // that has run out is no verdict: the change waits for the next sign-in.
+        if (response.status >= 500 || response.status === 401) return false
+      }
+      return true
     } catch {
       return false
     }

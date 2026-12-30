@@ -5,7 +5,8 @@ import type { ListView } from '@/lib/mail-views'
 export type MailAction =
   | { type: 'archive' | 'spam' | 'trash' | 'inbox' | 'read' | 'unread' | 'star' | 'unstar' }
   | { type: 'snooze'; until: string }
-  | { type: 'folder'; folderId: string | null }
+  /** `from` limits it to the messages of one folder, for a conversation spread over several. */
+  | { type: 'folder'; folderId: string | null; from?: string }
 
 /** The same change for a set of messages, which is what one request to the server carries. */
 export type MailPatch = { ids: Array<string>; changes: MessageChanges }
@@ -39,7 +40,7 @@ function changesFor(messages: Array<MessageSummary>, action: MailAction): Array<
     case 'folder': {
       const target = messages.some(inbound) ? inbound : () => true
       return each(
-        (message) => target(message) && message.status !== 'draft',
+        (message) => target(message) && message.status !== 'draft' && (action.from === undefined || message.folderId === action.from),
         (message) => ({ folderId: action.folderId, ...(action.folderId && inbound(message) && message.status !== 'archived' ? { status: 'archived' } : {}) }),
       )
     }

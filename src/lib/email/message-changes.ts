@@ -1,4 +1,4 @@
-import { and, eq, inArray } from 'drizzle-orm'
+import { eq, inArray } from 'drizzle-orm'
 import { z } from 'zod'
 import type { AppDatabase } from '@/db'
 import { folders, messages, outboundJobs } from '@/db/schema'
@@ -26,6 +26,9 @@ export function homeStatus(message: Sendable, job: SendJob | undefined) {
   return job.scheduledAt ? 'scheduled' : 'queued'
 }
 
+/** D1 binds at most 100 values to a statement. */
+const BATCH_SIZE = 50
+
 /** Applies one change to the messages of the given mailboxes. Returns false when the folder is not one of theirs. */
 export async function changeMessages(db: AppDatabase, mailboxIds: Array<string>, ids: Array<string>, input: MessageChangesInput) {
   const { status, snoozedUntil, ...plain } = input
@@ -36,17 +39,23 @@ export async function changeMessages(db: AppDatabase, mailboxIds: Array<string>,
   }
   let within = mailboxIds
   if (input.folderId) {
-    const folder = (await db.select({ mailboxId: folders.mailboxId }).from(folders).where(and(eq(folders.id, input.folderId), inArray(folders.mailboxId, mailboxIds))).limit(1)).at(0)
-    if (!folder) return false
+    const folder = (await db.select({ mailboxId: folders.mailboxId }).from(folders).where(eq(folders.id, input.folderId)).limit(1)).at(0)
+    if (!folder || !mailboxIds.includes(folder.mailboxId)) return false
     within = [folder.mailboxId]
   }
-  const targets = and(inArray(messages.id, ids), inArray(messages.mailboxId, within))
-  if (Object.keys(changes).length) await db.update(messages).set(changes).where(targets)
-  if (status !== 'restore') return true
+  for (let start = 0; start < ids.length; start += BATCH_SIZE) {
+    const found = await db.select({ id: messages.id, mailboxId: messages.mailboxId, status: messages.status, direction: messages.direction, providerMessageId: messages.providerMessageId, deliveryError: messages.deliveryError })
+      .from(messages).where(inArray(messages.id, ids.slice(start, start + BATCH_SIZE)))
+    const own = found.filter((message) => message.mailboxId !== null && within.includes(message.mailboxId))
+    if (!own.length) continue
+    if (Object.keys(changes).length) await db.update(messages).set(changes).where(inArray(messages.id, own.map((message) => message.id)))
+    if (status === 'restore') await restore(db, own.filter((message) => ['archived', 'spam', 'trash'].includes(message.status)))
+  }
+  return true
+}
 
-  const aside = await db.select({ id: messages.id, direction: messages.direction, providerMessageId: messages.providerMessageId, deliveryError: messages.deliveryError })
-    .from(messages).where(and(targets, inArray(messages.status, ['archived', 'spam', 'trash'])))
-  if (!aside.length) return true
+async function restore(db: AppDatabase, aside: Array<Sendable & { id: string }>) {
+  if (!aside.length) return
   const jobs = await db.select({ messageId: outboundJobs.messageId, status: outboundJobs.status, scheduledAt: outboundJobs.scheduledAt })
     .from(outboundJobs).where(inArray(outboundJobs.messageId, aside.map((message) => message.id)))
   const byStatus = new Map<string, Array<string>>()
@@ -54,6 +63,5 @@ export async function changeMessages(db: AppDatabase, mailboxIds: Array<string>,
     const home = homeStatus(message, jobs.find((job) => job.messageId === message.id))
     byStatus.set(home, [...(byStatus.get(home) ?? []), message.id])
   }
-  for (const [home, homeIds] of byStatus) await db.update(messages).set({ status: home }).where(inArray(messages.id, homeIds))
-  return true
+  for (const [home, ids] of byStatus) await db.update(messages).set({ status: home }).where(inArray(messages.id, ids))
 }
