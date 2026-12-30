@@ -14,7 +14,7 @@ import { actionsFor } from '@/lib/mail-actions'
 import type { ActionKind } from '@/lib/mail-actions'
 import { formatListDate } from '@/lib/mail-dates'
 import type { ConversationRow } from '@/lib/mail-rows'
-import { isSurfaced, readInsight } from '@/lib/mail-store'
+import { isSurfaced, isUnread, readInsight } from '@/lib/mail-store'
 import type { MessageSummary } from '@/lib/mail-store'
 import type { Density } from '@/lib/preferences'
 import { cn } from '@/lib/utils'
@@ -31,7 +31,7 @@ function useParticipants(row: ConversationRow) {
   for (const message of row.messages) {
     const draft = message.status === 'draft'
     const name = draft ? i18n._('Draft') : message.direction === 'outbound' ? i18n._('me') : senderParts(message.fromAddr).name
-    people.set(name, { name, unread: Boolean(people.get(name)?.unread) || !message.read, draft })
+    people.set(name, { name, unread: Boolean(people.get(name)?.unread) || isUnread(message), draft })
   }
   return [...people.values()]
 }

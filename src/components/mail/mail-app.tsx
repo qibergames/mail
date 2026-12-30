@@ -14,7 +14,7 @@ import type { MailActions } from './actions'
 import { Conversation, ConversationBar, ConversationSkeleton } from './conversation'
 import { ListToolbar, SelectionBar } from './list-toolbar'
 import { MailNav } from './mail-nav'
-import { fetchBody } from './message-card'
+import { fetchBody, fetchMessage } from './message-card'
 import { CategoryTabs, EmptyList, ListSkeleton, MessageList } from './message-list'
 import type { MessageListHandle } from './message-list'
 import { QuickSettings, ShortcutHelp } from './quick-settings'
@@ -35,7 +35,7 @@ import type { MailAction } from '@/lib/mail-actions'
 import { clampMessageListWidth } from '@/lib/mail-layout'
 import { conversationRows, knownNames, mailCounts } from '@/lib/mail-rows'
 import type { ConversationRow } from '@/lib/mail-rows'
-import { mailStore, matchesView } from '@/lib/mail-store'
+import { isPutAside, mailStore, matchesView } from '@/lib/mail-store'
 import type { MessageSummary } from '@/lib/mail-store'
 import { suggestRows } from '@/lib/mail-suggest'
 import { MAIL_VIEWS, mailLocation } from '@/lib/mail-views'
@@ -168,7 +168,7 @@ export function MailApp() {
   const unreadElsewhere = useMemo(() => new Map(mailboxes.length > 1 ? mailboxes.map((mailbox) => [mailbox.id, mailCounts(mailStore.threads(mailbox.id), now).views.inbox ?? 0]) : []), [mailboxes, now])
 
   // A search looks through all mail on the server, bodies included. Offline it falls back to what is on this device.
-  const everything = useMemo(() => conversationRows(threads, (message) => message.status !== 'spam' && message.status !== 'trash'), [threads])
+  const everything = useMemo(() => conversationRows(threads, (message) => !isPutAside(message), 'search'), [threads])
   useEffect(() => {
     if (!mailboxId || !query) { setFound(null); return }
     const controller = new AbortController()
@@ -181,12 +181,13 @@ export function MailApp() {
   }, [mailboxId, query])
 
   const listed = useMemo(() => {
-    if (!query) return conversationRows(threads, (message) => matchesView(message, view, folderId, now))
+    if (!query) return conversationRows(threads, (message) => matchesView(message, view, folderId, now), listView)
     if (found?.query !== query) return []
     // The server may have ranked the matches by meaning, so its order is kept.
     const rank = new Map(found.ids.map((id, index) => [id, index]))
     const best = (row: ConversationRow) => Math.min(...row.matching.map((message) => rank.get(message.id)!))
-    return conversationRows(threads, (message) => rank.has(message.id)).sort((a, b) => best(a) - best(b))
+    // What has been thrown away since the search leaves the results, as the search itself leaves it out.
+    return conversationRows(threads, (message) => rank.has(message.id) && !isPutAside(message), 'search').sort((a, b) => best(a) - best(b))
   }, [threads, query, found, view, folderId, now])
   // Tabs appear only once something has actually been categorised, so an install without a judgment model
   // keeps a single plain inbox. Mail judged before categories existed counts as primary.
@@ -202,9 +203,9 @@ export function MailApp() {
     const thread = threads.find(holds)
     const own = thread?.messages.find((message) => message.id === openId)
     if (!thread || !own) return null
-    const aside = own.status === 'spam' || own.status === 'trash'
-    return listed.find(holds) ?? conversationRows([thread], (message) => message.id === openId || (aside && message.status === own.status))[0]
-  }, [openId, threads, listed])
+    const aside = isPutAside(own)
+    return listed.find(holds) ?? conversationRows([thread], (message) => message.id === openId || (aside && message.status === own.status), listView)[0]
+  }, [openId, threads, listed, listView])
   const openIndex = openRow ? rows.findIndex((row) => row.id === openRow.id) : -1
   /** The conversation on screen right now, for work that finishes after someone may have moved on. */
   const shownConversation = useRef<string | undefined>(undefined)
@@ -278,7 +279,7 @@ export function MailApp() {
   function act(targets: Array<ConversationRow>, action: MailAction) {
     const { apply, undo } = planAction(targets.map((row) => actionScope(row, action, listView)), action)
     if (!apply.length) {
-      if (targets.some((row) => row.messages.some(isWaitingToSend))) showSnackbar(i18n._('This message is on its way out and cannot be deleted.'))
+      if (action.type === 'trash' && targets.some((row) => row.messages.some(isWaitingToSend))) showSnackbar(i18n._('This message is on its way out and cannot be deleted.'))
       return
     }
     const quiet = action.type === 'star' || action.type === 'unstar'
@@ -299,7 +300,8 @@ export function MailApp() {
   }
 
   const person = (value: string) => { const { name, address } = senderParts(value); return { name: name === address ? names.get(address.toLowerCase()) ?? address : name, address } }
-  const actions: MailActions = { view: listView, folderId, folders, person, act, pickSnooze: setSnoozing, createFolder: setFolderFor }
+  const owned = mailboxes.find((mailbox) => mailbox.id === mailboxId)?.owned ?? false
+  const actions: MailActions = { view: listView, folderId, owned, folders, person, act, pickSnooze: setSnoozing, createFolder: setFolderFor }
 
   async function folderCreated(name: string) {
     const targets = folderFor ?? []
@@ -324,6 +326,8 @@ export function MailApp() {
   function compose(draft: Draft, conversation?: string) {
     const key = ++composerKey.current
     setComposers((current) => {
+      // A draft takes a moment to load, long enough to ask for it twice.
+      if (draft.id && current.some((item) => item.draftId === draft.id)) return current
       const others = current
         // A reply nobody has touched gives way to the next one; one with text moves out of the conversation.
         .filter((item) => !(conversation && item.layout === 'inline' && !edited.current.has(item.key)))
@@ -390,13 +394,16 @@ export function MailApp() {
   async function editDraft(message: MessageSummary) {
     const already = composers.find((item) => item.draftId === message.id)
     if (already) return setLayout(already.key, already.layout === 'inline' ? 'inline' : 'docked')
+    // Always as the server has it: what this device remembers may be an older version, which the autosave would write back.
+    const draft = (await fetchMessage(message.id).catch(() => null))?.message
+    if (!draft) return showSnackbar(i18n._('The draft could not be loaded.'), { label: i18n._('Try again'), run: () => void editDraft(message) })
     // A draft does not store what it answers. Its conversation tells, but only mail exchanged with the same person counts:
     // the answer names the message it replies to, and that is nobody else's business.
-    const to = senderParts(message.toAddr).address.toLowerCase()
-    const answered = /^re:/i.test(message.subject ?? '')
+    const to = senderParts(draft.toAddr).address.toLowerCase()
+    const answered = /^re:/i.test(draft.subject ?? '')
       ? threads.find((thread) => thread.messages.some((item) => item.id === message.id))?.messages.filter((item) => item.status !== 'draft' && senderParts(item.direction === 'inbound' ? item.fromAddr : item.toAddr).address.toLowerCase() === to).at(-1)
       : undefined
-    compose({ id: message.id, to: message.toAddr, subject: message.subject ?? '', text: (await bodyText(message.id)) ?? '', replyTo: answered?.id })
+    compose({ id: draft.id, to: draft.toAddr, subject: draft.subject ?? '', text: draft.textBody ?? '', replyTo: answered?.id })
   }
 
   function sent(key: number, messageId: string | undefined, scheduledAt: Date | null) {

@@ -8,6 +8,7 @@ import { showSnackbar } from '../snackbar'
 import { Avatar } from '../ui/avatar'
 import { Button, IconButton } from '../ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLinkItem, DropdownMenuSeparator, DropdownMenuTrigger } from '../ui/dropdown-menu'
+import { useMailActions } from './actions'
 import { MessageFrame } from './message-frame'
 import { copyCode } from './message-row'
 import type { Attachment, MessageDetail } from './types'
@@ -17,16 +18,22 @@ import { collapseQuotedHtml, splitQuotedText } from '@/lib/email/quote'
 import type { SecurityDetails } from '@/lib/email/security'
 import { isWaitingToSend } from '@/lib/mail-actions'
 import { formatListDate, relativeTime } from '@/lib/mail-dates'
-import { mailStore, readInsight } from '@/lib/mail-store'
+import { isUnread, mailStore, readInsight } from '@/lib/mail-store'
 import type { CachedBody, MessageSummary } from '@/lib/mail-store'
 import { cn, formatSize } from '@/lib/utils'
 
 type Body = CachedBody<Attachment, SecurityDetails>
 
-export async function fetchBody(id: string): Promise<Body | null> {
+/** A message as the server has it now. */
+export async function fetchMessage(id: string): Promise<MessageDetail | null> {
   const response = await fetch(`/api/messages/${encodeURIComponent(id)}`)
-  if (!response.ok) return null
-  const { message, attachments, security } = await response.json<MessageDetail>()
+  return response.ok ? response.json<MessageDetail>() : null
+}
+
+export async function fetchBody(id: string): Promise<Body | null> {
+  const detail = await fetchMessage(id)
+  if (!detail) return null
+  const { message, attachments, security } = detail
   return { id, textBody: message.textBody, htmlBody: message.htmlBody, attachments, security, cachedAt: Date.now() }
 }
 
@@ -69,7 +76,7 @@ export function FoldedMessage({ message, onOpen }: { message: MessageSummary; on
     <button type="button" onClick={onOpen} aria-expanded={false} className="flex w-full items-center gap-4 border-b px-4 py-2.5 text-left text-sm outline-none hover:bg-accent/50 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset">
       <Avatar {...from} className="mx-0.5 size-9 text-sm" />
       <span className="flex min-w-0 flex-1 flex-col md:flex-row md:items-baseline md:gap-3">
-        <span className={cn('truncate md:w-44 md:shrink-0', draft ? 'text-danger' : message.read ? 'font-medium' : 'font-bold')}>{draft ? i18n._('Draft') : message.direction === 'outbound' ? i18n._('me') : from.name}</span>
+        <span className={cn('truncate md:w-44 md:shrink-0', draft ? 'text-danger' : isUnread(message) ? 'font-bold' : 'font-medium')}>{draft ? i18n._('Draft') : message.direction === 'outbound' ? i18n._('me') : from.name}</span>
         <span className="min-w-0 truncate text-muted-foreground">{message.snippet}</span>
       </span>
       {message.starred && <Star aria-hidden="true" className="size-4 shrink-0 fill-star text-star" />}
@@ -183,6 +190,7 @@ function AddToCalendar({ messageId }: { messageId: string }) {
 
 function MessageHeader({ message, security, ownAddresses, callbacks, onFold }: { message: MessageSummary; security: SecurityDetails | null; ownAddresses: Array<string>; callbacks: MessageCallbacks; onFold?: () => void }) {
   const { i18n } = useLingui()
+  const { owned } = useMailActions()
   const [open, setOpen] = useState(false)
   const from = senderParts(message.fromAddr)
   const to = senderParts(message.toAddr)
@@ -227,7 +235,8 @@ function MessageHeader({ message, security, ownAddresses, callbacks, onFold }: {
               <DropdownMenuItem className="md:hidden" onClick={() => callbacks.star(message)}><Star /><Trans id={message.starred ? 'Unstar' : 'Star'} /></DropdownMenuItem>
               <DropdownMenuSeparator />
               {message.status !== 'trash' && !isWaitingToSend(message) && <DropdownMenuItem onClick={() => callbacks.trash(message)}><Trash2 /><Trans id="Delete this message" /></DropdownMenuItem>}
-              {inbound && <DropdownMenuItem onClick={() => void blockSender(from, i18n)}><Ban /><span className="max-w-64 truncate">{i18n._('Block {name}', { name: from.name })}</span></DropdownMenuItem>}
+              {/* Incoming mail is checked against the blocklist of the mailbox's owner, which nobody else can change. */}
+              {inbound && owned && <DropdownMenuItem onClick={() => void blockSender(from, i18n)}><Ban /><span className="max-w-64 truncate">{i18n._('Block {name}', { name: from.name })}</span></DropdownMenuItem>}
               {inbound && <DropdownMenuLinkItem render={<Link to="/settings/$section" params={{ section: 'rules' }} search={{ sender: from.address, mailbox: message.mailboxId ?? undefined }} />}><ListFilter /><Trans id="Create a rule for this sender" /></DropdownMenuLinkItem>}
             </DropdownMenuContent>
           </DropdownMenu>

@@ -431,13 +431,20 @@ export function readInsight(message: MessageSummary): MessageInsight | null {
   }
 }
 
+/** Thrown away: only its own view, Spam or Trash, shows it. */
+export const isPutAside = (message: MessageSummary) => message.status === 'spam' || message.status === 'trash'
+
+/** Only mail that reached us can be unread. What we wrote is stored as unread too, but that says nothing. */
+export const isUnread = (message: MessageSummary) => message.direction === 'inbound' && !message.read
+
 export function matchesView(message: MessageSummary, view: MailView, folderId: string | undefined, now: string) {
   if (view === 'sent') return message.direction === 'outbound' && ['queued', 'scheduled', 'sent', 'failed'].includes(message.status)
   if (view === 'drafts') return message.status === 'draft'
+  if (view === 'archived' || view === 'spam' || view === 'trash') return message.status === view
+  if (isPutAside(message)) return false
   if (view === 'starred') return message.starred
   if (view === 'snoozed') return Boolean(message.snoozedUntil && message.snoozedUntil > now)
-  if (view === 'archived' || view === 'spam' || view === 'trash') return message.status === view
-  if (folderId) return message.folderId === folderId && message.status !== 'spam' && message.status !== 'trash'
+  if (folderId) return message.folderId === folderId
   return message.status === 'received' && (!message.snoozedUntil || message.snoozedUntil <= now)
 }
 

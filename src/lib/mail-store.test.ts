@@ -22,6 +22,13 @@ describe('matchesView', () => {
     expect(matchesView(message({ direction: 'outbound', status: 'draft' }), 'sent', undefined, now)).toBe(false)
     expect(matchesView(message({ direction: 'outbound', status: 'draft' }), 'drafts', undefined, now)).toBe(true)
   })
+  test('what was thrown away is found under Spam and Trash only', () => {
+    const marked = { starred: true, snoozedUntil: '2026-09-06T00:00:00.000Z', folderId: 'f1' }
+    const listedIn = (status: string) => [...(['starred', 'snoozed', 'archived', 'spam', 'trash'] as const).filter((view) => matchesView(message({ ...marked, status }), view, undefined, now)), ...(matchesView(message({ ...marked, status }), 'inbox', 'f1', now) ? ['folder'] : [])]
+    expect(listedIn('archived')).toEqual(['starred', 'snoozed', 'archived', 'folder'])
+    expect(listedIn('trash')).toEqual(['trash'])
+    expect(listedIn('spam')).toEqual(['spam'])
+  })
 })
 
 describe('categoryOf', () => {
@@ -55,7 +62,7 @@ describe('mailStore', () => {
       return new Response(null, { status: 204 })
     }) as typeof fetch
 
-    const listed = (view: 'inbox' | 'starred') => conversationRows(mailStore.threads('mbx'), (row) => matchesView(row, view, undefined, '2026-09-05T00:00:00.000Z')).flatMap((row) => row.matching.map((item) => item.id))
+    const listed = (view: 'inbox' | 'starred') => conversationRows(mailStore.threads('mbx'), (row) => matchesView(row, view, undefined, '2026-09-05T00:00:00.000Z'), view).flatMap((row) => row.matching.map((item) => item.id))
     await mailStore.start()
     expect(listed('inbox')).toEqual(['m1', 'm2'])
 

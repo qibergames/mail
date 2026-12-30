@@ -1,9 +1,9 @@
 import { senderParts } from '@/lib/avatar'
 import type { Thread } from '@/lib/email/threads'
 import type { MailCategory } from '@/lib/email/typesafe'
-import { categoryOf, matchesView } from '@/lib/mail-store'
+import { categoryOf, isPutAside, isUnread, matchesView } from '@/lib/mail-store'
 import type { MessageSummary } from '@/lib/mail-store'
-import type { MailView } from '@/lib/mail-views'
+import type { ListView, MailView } from '@/lib/mail-views'
 
 /** One line of the list: a whole conversation, represented by what the open view shows of it. */
 export type ConversationRow = {
@@ -19,26 +19,31 @@ export type ConversationRow = {
   category: MailCategory
 }
 
-const PUT_ASIDE = new Set(['spam', 'trash'])
+/** What a line of the view stands for: the whole conversation, but a draft, spam or trash is dealt with on its own. */
+export const scopeOf = ({ messages, matching }: Pick<ConversationRow, 'messages' | 'matching'>, view: ListView) =>
+  view === 'drafts' || view === 'spam' || view === 'trash' ? matching : messages
 
 /**
  * The conversations a view lists. A conversation is always shown whole, with the replies sent from here, but
  * what was thrown away stays out of it unless the view is about exactly those messages.
  */
-export function conversationRows(threads: Array<Thread<MessageSummary>>, matches: (message: MessageSummary) => boolean): Array<ConversationRow> {
+export function conversationRows(threads: Array<Thread<MessageSummary>>, matches: (message: MessageSummary) => boolean, view: ListView): Array<ConversationRow> {
   const rows: Array<ConversationRow> = []
   for (const thread of threads) {
     const matching = thread.messages.filter(matches)
     const latest = matching.at(-1)
     if (!latest) continue
     const shown = new Set(matching.map((message) => message.id))
+    const messages = thread.messages.filter((message) => shown.has(message.id) || !isPutAside(message))
+    // Told by the same messages the actions change, so that starring or marking unread shows and can be taken back.
+    const scope = scopeOf({ messages, matching }, view)
     rows.push({
       id: thread.id,
-      messages: thread.messages.filter((message) => shown.has(message.id) || !PUT_ASIDE.has(message.status)),
+      messages,
       matching,
       latest,
-      unread: matching.some((message) => !message.read),
-      starred: matching.some((message) => message.starred),
+      unread: scope.some(isUnread),
+      starred: scope.some((message) => message.starred),
       // One message that belongs on the main tab keeps the whole conversation there.
       category: matching.some((message) => categoryOf(message) === 'primary') ? 'primary' : categoryOf(latest),
     })
@@ -64,15 +69,17 @@ export function mailCounts(threads: Array<Thread<MessageSummary>>, now: string):
   const views = { inbox: 0, drafts: 0, spam: 0 }
   const folders = new Map<string, number>()
   for (const thread of threads) {
+    // As in the lists, one unread message makes the whole conversation unread.
+    const unread = thread.messages.some((message) => isUnread(message) && !isPutAside(message))
     const inFolders = new Set<string>()
     let inbox = false
     let spam = false
     for (const message of thread.messages) {
       if (message.status === 'draft') views.drafts += 1
-      if (message.read) continue
+      if (message.status === 'spam' && isUnread(message)) spam = true
+      if (!unread) continue
       // The other inbox tabs carry a number of their own, and what is in them can wait.
       if (matchesView(message, 'inbox', undefined, now) && categoryOf(message) === 'primary') inbox = true
-      if (message.status === 'spam') spam = true
       if (message.folderId && matchesView(message, 'inbox', message.folderId, now)) inFolders.add(message.folderId)
     }
     if (inbox) views.inbox += 1

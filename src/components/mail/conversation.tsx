@@ -11,12 +11,12 @@ import { FolderChip, StarButton } from './message-row'
 import { actionsFor } from '@/lib/mail-actions'
 import { foldMiddle } from '@/lib/mail-rows'
 import type { ConversationItem, ConversationRow } from '@/lib/mail-rows'
-import { mailStore } from '@/lib/mail-store'
+import { isUnread, mailStore } from '@/lib/mail-store'
 import type { MessageSummary } from '@/lib/mail-store'
 import { cn } from '@/lib/utils'
 
 /** Which messages open unfolded: the newest one, the one that was asked for, and whatever has not been read. */
-const initiallyOpen = (messages: Array<MessageSummary>, askedFor: string) => new Set(messages.filter((message, index) => message.status !== 'draft' && (index === messages.length - 1 || message.id === askedFor || !message.read)).map((message) => message.id))
+const initiallyOpen = (messages: Array<MessageSummary>, askedFor: string) => new Set(messages.filter((message, index) => message.status !== 'draft' && (index === messages.length - 1 || message.id === askedFor || isUnread(message))).map((message) => message.id))
 
 export function Conversation({ row, askedFor, split, position, ownAddresses, openDrafts, replying, replySlot, onClose, onStep, onReply, onForward, onEditDraft }: {
   row: ConversationRow
@@ -60,7 +60,7 @@ export function Conversation({ row, askedFor, split, position, ownAddresses, ope
   // Opening a message reads it. Only opening does: "mark unread" must not be undone while the conversation closes.
   const openIds = [...open].join()
   useEffect(() => {
-    const unread = [...open].filter((id) => mailStore.get(id)?.read === false)
+    const unread = [...open].filter((id) => { const message = mailStore.get(id); return message && isUnread(message) })
     if (unread.length) void mailStore.update(unread, { read: true })
   }, [openIds])
 

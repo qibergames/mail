@@ -10,7 +10,7 @@ function message(id: string, overrides: Partial<MessageSummary>): MessageSummary
 }
 const reply = message('reply', { direction: 'outbound', status: 'sent', fromAddr: 'me@example.com', toAddr: 'anna@example.com', createdAt: '2026-09-05T09:00:00.000Z' })
 const rowsOf = (messages: Array<MessageSummary>, view: Parameters<typeof matchesView>[1], folderId?: string) =>
-  conversationRows(groupThreads(messages), (item) => matchesView(item, view, folderId, now))
+  conversationRows(groupThreads(messages), (item) => matchesView(item, view, folderId, now), folderId ? 'folder' : view)
 
 describe('conversationRows', () => {
   test('lists a conversation once, whole, dated by its newest message in the view', () => {
@@ -36,6 +36,19 @@ describe('conversationRows', () => {
     expect(rowsOf(messages, 'inbox', 'f1').map((row) => row.latest.id)).toEqual(['kept'])
   })
 
+  test('a star anywhere in the conversation shows, also on a reply of ours the inbox does not list by itself', () => {
+    const messages = [message('first', {}), { ...reply, starred: true }]
+    expect(rowsOf(messages, 'inbox')[0].starred).toBe(true)
+    expect(rowsOf([...messages, message('gone', { status: 'trash' })], 'trash')[0].starred).toBe(false)
+  })
+
+  test('mail we sent is never unread, and one unread message makes the conversation unread', () => {
+    const ours = { ...reply, read: false }
+    expect(rowsOf([ours], 'sent')[0].unread).toBe(false)
+    expect(rowsOf([message('first', { starred: true }), ours], 'starred')[0].unread).toBe(false)
+    expect(rowsOf([message('first', { folderId: 'f1' }), message('later', { read: false, createdAt: '2026-09-05T10:00:00.000Z' })], 'inbox', 'f1')[0].unread).toBe(true)
+  })
+
   test('one message that belongs on the main tab keeps the conversation there', () => {
     const promo = message('promo', { category: 'promotions', createdAt: '2026-09-05T10:00:00.000Z' })
     expect(rowsOf([promo], 'inbox')[0].category).toBe('promotions')
@@ -49,7 +62,8 @@ test('mailCounts counts unread conversations, not messages, and every draft', ()
     message('promo', { read: false, category: 'promotions', threadId: 't2', subject: 'Sale' }),
     message('filed', { read: false, folderId: 'f1', status: 'archived', threadId: 't3', subject: 'Invoice' }),
     message('junk', { read: false, status: 'spam', threadId: 't4', subject: 'Spins' }),
-    message('draft', { direction: 'outbound', status: 'draft', threadId: 't5', subject: 'Idea' }),
+    message('draft', { direction: 'outbound', status: 'draft', read: false, threadId: 't5', subject: 'Idea' }),
+    message('ours', { direction: 'outbound', status: 'sent', read: false, folderId: 'f2', threadId: 't6', subject: 'Offer' }),
   ]), now)
   expect(counts.views).toEqual({ inbox: 1, drafts: 1, spam: 1 })
   expect([...counts.folders]).toEqual([['f1', 1]])

@@ -28,20 +28,22 @@ export const Route = createFileRoute('/api/messages')({
         const view = url.searchParams.get('view') ?? 'inbox'
         const folderId = url.searchParams.get('folderId')
         const query = url.searchParams.get('q')?.trim()
+        // What was thrown away is listed under Spam and Trash only.
+        const kept = notInArray(messages.status, ['spam', 'trash'])
         const viewFilters = view === 'sent'
           ? [eq(messages.direction, 'outbound'), inArray(messages.status, ['queued', 'scheduled', 'sent', 'failed'])]
           : view === 'drafts'
             ? [eq(messages.status, 'draft')]
             : view === 'starred'
-              ? [eq(messages.starred, true)]
+              ? [eq(messages.starred, true), kept]
               : view === 'snoozed'
-                ? [gt(messages.snoozedUntil, new Date())]
+                ? [gt(messages.snoozedUntil, new Date()), kept]
                 : view === 'archived' || view === 'spam' || view === 'trash'
                   ? [eq(messages.status, view)]
                   : folderId
-                    ? [eq(messages.folderId, folderId)]
+                    ? [eq(messages.folderId, folderId), kept]
                     : view === 'all'
-                      ? [notInArray(messages.status, ['spam', 'trash'])]
+                      ? [kept]
                       : [eq(messages.status, 'received'), or(isNull(messages.snoozedUntil), lte(messages.snoozedUntil, new Date()))!]
         const matches = (term: string) => or(like(messages.subject, `%${term}%`), like(messages.fromAddr, `%${term}%`), like(messages.toAddr, `%${term}%`), like(messages.textBody, `%${term}%`))!
         // A phrase is a question rather than a substring: widen the candidates to any of its words and let the

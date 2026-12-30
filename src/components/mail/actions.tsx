@@ -17,6 +17,8 @@ export type MailActions = {
   view: ListView
   /** The folder being looked at, if any. */
   folderId?: string
+  /** Whether the open mailbox is the user's own. How it treats a sender is up to its owner. */
+  owned: boolean
   folders: Array<Folder>
   /** The name and address behind a header value, with the name looked up when only the address was given. */
   person: (value: string) => { name: string; address: string }
