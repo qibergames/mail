@@ -1,23 +1,15 @@
-import { Mail } from 'lucide-react'
-import { LocaleToggle } from './locale-toggle'
-import { ThemeToggle } from './theme-toggle'
+import { LocaleControl, ThemeControl } from './preference-controls'
 
 export function AuthShell({ children }: { children: React.ReactNode }) {
   return (
-    <main className="grid min-h-dvh place-items-center bg-muted p-4">
-      <div className="absolute right-4 top-4 flex gap-2">
-        <LocaleToggle />
-        <ThemeToggle />
-      </div>
-      <div className="w-full max-w-md">
-        <div className="mb-6 flex items-center justify-center gap-3 text-2xl font-semibold">
-          <span className="flex size-11 items-center justify-center rounded-xl bg-primary text-primary-foreground">
-            <Mail />
-          </span>
-          QiberMail
+    <div className="flex min-h-dvh flex-col bg-background sm:bg-canvas">
+      <main className="grid flex-1 place-items-center sm:p-4">
+        <div className="w-full max-w-[27rem]">
+          <div className="flex items-center gap-3 px-8 pb-2 text-2xl tracking-tight text-muted-foreground sm:justify-center sm:px-0 sm:pb-6"><img src="/icon.svg" alt="" className="size-9" />QiberMail</div>
+          {children}
         </div>
-        {children}
-      </div>
-    </main>
+      </main>
+      <footer className="flex flex-wrap items-center justify-center gap-3 p-6"><LocaleControl /><ThemeControl /></footer>
+    </div>
   )
 }

@@ -1,6 +1,8 @@
-import type { MailView } from '@/components/mail-app'
+import { groupThreads } from '@/lib/email/threads'
+import type { Thread } from '@/lib/email/threads'
 import { MAIL_CATEGORIES } from '@/lib/email/typesafe'
 import type { MailCategory, StoredCategory } from '@/lib/email/typesafe'
+import type { MailView } from '@/lib/mail-views'
 
 export type MessageSummary = {
   id: string
@@ -27,13 +29,18 @@ export type MessageSummary = {
 }
 
 export type CachedBody<TAttachment, TSecurity> = { id: string; textBody: string | null; htmlBody: string | null; attachments: Array<TAttachment>; security: TSecurity | null; cachedAt: number }
-export type MessageChanges = { read?: boolean; starred?: boolean; status?: string; snoozedUntil?: string | null }
+export type MessageChanges = { read?: boolean; starred?: boolean; status?: string; snoozedUntil?: string | null; folderId?: string | null }
 
 type SyncPayload = { now: number; messages: Array<MessageSummary>; deleted: Array<string>; full: boolean; truncated: boolean; mailboxIds: Array<string> }
 type OutboxEntry = { key?: number; ids: Array<string>; changes: MessageChanges; createdAt: number }
 
 const DB_NAME = 'qibermail'
 const DB_VERSION = 1
+
+/** Ids per request. D1 binds at most 100 values to a statement, and the mailbox ids share that room. */
+const BATCH_SIZE = 50
+/** Statuses the server takes as given. Any other one only it can vouch for, so it is asked to put the message back. */
+const SETTABLE_STATUSES = ['received', 'archived', 'spam', 'trash']
 
 function openDatabase() {
   return new Promise<IDBDatabase | null>((resolve) => {
@@ -73,13 +80,21 @@ class MailStore {
   private database: Promise<IDBDatabase | null> | null = null
   private cursor: number | null = null
   private syncPromise: Promise<void> | null = null
-  private flushing = false
+  private syncRequests = 0
+  private flushing: Promise<Set<string>> | null = null
+  private flushRequests = 0
+  /** Messages with a change on its way to the server, and when the last one got there, counted in changes. */
+  private changing = new Map<string, number>()
+  private changeCount = 0
+  private lastChange = new Map<string, number>()
   private started = false
-  private viewCache = new Map<string, { version: number; rows: Array<MessageSummary> }>()
+  private threadCache = new Map<string, Array<Thread<MessageSummary>>>()
   version = 0
   ready = false
   syncing = false
   offline = false
+  /** The server no longer accepts this session. */
+  signedOut = false
   lastSyncedAt: number | null = null
 
   subscribe = (listener: () => void) => {
@@ -110,6 +125,7 @@ class MailStore {
         const rows = await requestToPromise(transaction.objectStore('messages').getAll() as IDBRequest<Array<MessageSummary>>)
         const meta = await requestToPromise(transaction.objectStore('meta').get('cursor') as IDBRequest<{ key: string; value: number } | undefined>)
         for (const row of rows) this.messages.set(row.id, row)
+        this.threadCache.clear()
         this.cursor = meta?.value ?? null
       } catch (error) {
         console.warn('Mail cache unavailable', error)
@@ -118,12 +134,11 @@ class MailStore {
     this.ready = true
     this.emit()
     if (typeof window !== 'undefined') {
-      window.addEventListener('online', () => { this.offline = false; this.emit(); void this.flushOutbox().then(() => this.sync()) })
+      window.addEventListener('online', () => { this.offline = false; this.emit(); void this.sync() })
       window.addEventListener('offline', () => { this.offline = true; this.emit() })
       document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') void this.sync() })
       this.offline = !navigator.onLine
     }
-    await this.flushOutbox()
     await this.sync()
   }
 
@@ -131,10 +146,20 @@ class MailStore {
     return this.messages.get(id) ?? null
   }
 
-  async sync() {
-    if (this.syncPromise) return this.syncPromise
-    this.syncPromise = this.runSync().finally(() => { this.syncPromise = null })
+  /** Pulls what changed on the server. Asked for while already running, it goes again, since the answer may predate the reason. */
+  sync() {
+    this.syncRequests += 1
+    this.syncPromise ??= this.runSyncs()
     return this.syncPromise
+  }
+
+  private async runSyncs() {
+    let handled: number
+    do {
+      handled = this.syncRequests
+      await this.runSync()
+    } while (handled !== this.syncRequests)
+    this.syncPromise = null
   }
 
   private async runSync() {
@@ -142,7 +167,11 @@ class MailStore {
     this.syncing = true
     this.emit()
     try {
+      // Local changes go first, so the delta already includes them. Whatever could not be sent stays as it is here.
+      const unsent = await this.flushOutbox()
+      const changesSoFar = this.changeCount
       const response = await fetch(`/api/messages/sync${this.cursor ? `?since=${this.cursor}` : ''}`)
+      if (response.status === 401) this.signedOut = true
       if (!response.ok) return
       const payload = await response.json<SyncPayload>()
       const accessible = new Set(payload.mailboxIds)
@@ -153,15 +182,15 @@ class MailStore {
       for (const id of payload.deleted) if (this.messages.delete(id)) removed.push(id)
       const changed: Array<MessageSummary> = []
       for (const row of payload.messages) {
-        const current = this.messages.get(row.id)
-        if (current && current.updatedAt > row.updatedAt) continue
+        // The server learned of a change here only after it was asked, or not at all yet: its answer is out of date.
+        if (unsent.has(row.id) || this.changing.has(row.id) || (this.lastChange.get(row.id) ?? 0) > changesSoFar) continue
         this.messages.set(row.id, row)
         changed.push(row)
       }
       this.cursor = payload.now
       this.lastSyncedAt = Date.now()
       this.offline = false
-      this.viewCache.clear()
+      if (changed.length || removed.length) this.threadCache.clear()
       await this.persist(changed, removed)
       if (payload.truncated && !payload.full) void this.sync()
     } catch (error) {
@@ -188,66 +217,104 @@ class MailStore {
     }
   }
 
+  /** Takes in messages found by a server search, which reaches further back than the synced ones. */
+  async remember(rows: Array<MessageSummary>) {
+    const added = rows.filter((row) => !this.messages.has(row.id))
+    if (!added.length) return
+    for (const row of added) this.messages.set(row.id, row)
+    this.threadCache.clear()
+    this.emit()
+    await this.persist(added, [])
+  }
+
   /** Applies a change locally right away and queues it for the server. */
   async update(ids: Array<string>, changes: MessageChanges) {
-    const now = new Date().toISOString()
+    const updatedAt = new Date().toISOString()
     const changed: Array<MessageSummary> = []
     for (const id of ids) {
+      this.changing.set(id, (this.changing.get(id) ?? 0) + 1)
       const current = this.messages.get(id)
       if (!current) continue
-      const next: MessageSummary = { ...current, ...('read' in changes ? { read: changes.read! } : {}), ...('starred' in changes ? { starred: changes.starred! } : {}), ...(changes.status ? { status: changes.status } : {}), ...(changes.snoozedUntil !== undefined ? { snoozedUntil: changes.snoozedUntil } : {}), updatedAt: now }
+      const next: MessageSummary = { ...current, ...changes, updatedAt }
       this.messages.set(id, next)
       changed.push(next)
     }
-    this.viewCache.clear()
+    this.threadCache.clear()
     this.emit()
     await this.persist(changed, [])
-    await this.enqueue({ ids, changes, createdAt: Date.now() })
+    const batches: Array<OutboxEntry> = []
+    for (let start = 0; start < ids.length; start += BATCH_SIZE) batches.push({ ids: ids.slice(start, start + BATCH_SIZE), changes, createdAt: Date.now() })
+    await this.enqueue(batches)
     await this.flushOutbox()
+    this.changeCount += 1
+    for (const id of ids) {
+      const others = this.changing.get(id)! - 1
+      if (others) this.changing.set(id, others)
+      else this.changing.delete(id)
+      this.lastChange.set(id, this.changeCount)
+    }
   }
 
-  private async enqueue(entry: OutboxEntry) {
+  /** All batches of a change go in together, so a quick undo can never overtake part of it. */
+  private async enqueue(entries: Array<OutboxEntry>) {
     const db = await this.db()
-    if (!db) { this.memoryOutbox.push(entry); return }
+    if (!db) { this.memoryOutbox.push(...entries); return }
     try {
       const transaction = db.transaction('outbox', 'readwrite')
-      transaction.objectStore('outbox').add(entry)
+      for (const entry of entries) transaction.objectStore('outbox').add(entry)
       await transactionDone(transaction)
     } catch {
-      this.memoryOutbox.push(entry)
+      this.memoryOutbox.push(...entries)
     }
   }
 
   private memoryOutbox: Array<OutboxEntry> = []
 
-  async flushOutbox() {
-    if (this.flushing || typeof fetch === 'undefined') return
-    this.flushing = true
+  /** Sends queued changes in order, including any made while this runs. Resolves to the messages whose change still waits. */
+  flushOutbox(): Promise<Set<string>> {
+    this.flushRequests += 1
+    this.flushing ??= this.runFlush()
+    return this.flushing
+  }
+
+  private async runFlush() {
+    const waiting = new Set<string>()
     try {
       const db = await this.db()
-      const entries: Array<OutboxEntry> = db ? await requestToPromise(db.transaction('outbox', 'readonly').objectStore('outbox').getAll() as IDBRequest<Array<OutboxEntry>>).catch(() => []) : []
-      const queue = [...entries, ...this.memoryOutbox]
-      for (const entry of queue) {
-        const sent = await this.send(entry)
-        if (!sent) { this.offline = true; this.emit(); return }
-        if (entry.key !== undefined && db) {
-          const transaction = db.transaction('outbox', 'readwrite')
-          transaction.objectStore('outbox').delete(entry.key)
-          await transactionDone(transaction).catch(() => undefined)
-        } else {
-          this.memoryOutbox = this.memoryOutbox.filter((item) => item !== entry)
+      let handled: number
+      do {
+        handled = this.flushRequests
+        const stored: Array<OutboxEntry> = db ? await requestToPromise(db.transaction('outbox', 'readonly').objectStore('outbox').getAll() as IDBRequest<Array<OutboxEntry>>).catch(() => []) : []
+        const queue = [...stored, ...this.memoryOutbox]
+        for (const [index, entry] of queue.entries()) {
+          if (!(await this.send(entry))) {
+            for (const left of queue.slice(index)) for (const id of left.ids) waiting.add(id)
+            this.offline = true
+            this.emit()
+            return waiting
+          }
+          if (entry.key !== undefined && db) {
+            const transaction = db.transaction('outbox', 'readwrite')
+            transaction.objectStore('outbox').delete(entry.key)
+            await transactionDone(transaction).catch(() => undefined)
+          } else {
+            this.memoryOutbox = this.memoryOutbox.filter((item) => item !== entry)
+          }
         }
-      }
+      } while (handled !== this.flushRequests)
+      return waiting
     } finally {
-      this.flushing = false
+      this.flushing = null
     }
   }
 
   private async send(entry: OutboxEntry) {
+    if (typeof fetch === 'undefined') return false
+    const changes = entry.changes.status && !SETTABLE_STATUSES.includes(entry.changes.status) ? { ...entry.changes, status: 'restore' } : entry.changes
     try {
       const response = entry.ids.length === 1
-        ? await fetch(`/api/messages/${entry.ids[0]}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(entry.changes) })
-        : await fetch('/api/messages/bulk', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ids: entry.ids, ...entry.changes }) })
+        ? await fetch(`/api/messages/${entry.ids[0]}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(changes) })
+        : await fetch('/api/messages/bulk', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ids: entry.ids, ...changes }) })
       // 4xx means the server rejected it for good (e.g. message gone); drop rather than retry forever.
       return response.ok || (response.status >= 400 && response.status < 500)
     } catch {
@@ -255,32 +322,13 @@ class MailStore {
     }
   }
 
-  /** Every cached message of a mailbox, newest first (used to assemble conversations across views). */
-  byMailbox(mailboxId: string) {
-    const key = `all:${mailboxId}`
-    const cached = this.viewCache.get(key)
-    if (cached && cached.version === this.version) return cached.rows
-    const rows = [...this.messages.values()].filter((message) => message.mailboxId === mailboxId)
-    rows.sort((a, b) => (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : 0))
-    this.viewCache.set(key, { version: this.version, rows })
-    return rows
-  }
-
-  /** Messages for a view, mirroring the server-side filters in /api/messages. */
-  select(view: MailView, mailboxId: string, folderId?: string) {
-    const key = `${view}:${mailboxId}:${folderId ?? ''}`
-    const cached = this.viewCache.get(key)
-    if (cached && cached.version === this.version) return cached.rows
-    const now = new Date().toISOString()
-    const rows: Array<MessageSummary> = []
-    for (const message of this.messages.values()) {
-      if (message.mailboxId !== mailboxId) continue
-      if (!matchesView(message, view, folderId, now)) continue
-      rows.push(message)
-    }
-    rows.sort((a, b) => (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : 0))
-    this.viewCache.set(key, { version: this.version, rows })
-    return rows
+  /** Every conversation of a mailbox, assembled across its views. Regrouped only when a message has changed. */
+  threads(mailboxId: string) {
+    const cached = this.threadCache.get(mailboxId)
+    if (cached) return cached
+    const threads = groupThreads([...this.messages.values()].filter((message) => message.mailboxId === mailboxId))
+    this.threadCache.set(mailboxId, threads)
+    return threads
   }
 
   async getBody<TAttachment, TSecurity>(id: string): Promise<CachedBody<TAttachment, TSecurity> | null> {
@@ -369,7 +417,7 @@ export function matchesView(message: MessageSummary, view: MailView, folderId: s
   if (view === 'starred') return message.starred
   if (view === 'snoozed') return Boolean(message.snoozedUntil && message.snoozedUntil > now)
   if (view === 'archived' || view === 'spam' || view === 'trash') return message.status === view
-  if (folderId) return message.folderId === folderId
+  if (folderId) return message.folderId === folderId && message.status !== 'spam' && message.status !== 'trash'
   return message.status === 'received' && (!message.snoozedUntil || message.snoozedUntil <= now)
 }
 

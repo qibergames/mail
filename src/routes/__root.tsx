@@ -17,7 +17,9 @@ const getLocale = createServerFn({ method: 'GET' }).handler(() => {
 })
 
 export const Route = createRootRoute({
-  beforeLoad: async () => ({ locale: await getLocale() }),
+  // Changing the language reloads the page, so in the browser the document already knows it. Asking the server again
+  // would hold up every navigation, and fail it offline.
+  beforeLoad: async () => ({ locale: typeof document === 'undefined' ? await getLocale() : resolveLocale(document.documentElement.lang, null) }),
   head: () => ({
     meta: [
       { charSet: 'utf-8' },

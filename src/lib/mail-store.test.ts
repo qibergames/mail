@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test'
+import { conversationRows } from './mail-rows'
 import { categoryOf, mailStore, matchesView } from './mail-store'
 import type { MessageSummary } from './mail-store'
 
@@ -54,16 +55,58 @@ describe('mailStore', () => {
       return new Response(null, { status: 204 })
     }) as typeof fetch
 
+    const listed = (view: 'inbox' | 'starred') => conversationRows(mailStore.threads('mbx'), (row) => matchesView(row, view, undefined, '2026-09-05T00:00:00.000Z')).flatMap((row) => row.matching.map((item) => item.id))
     await mailStore.start()
-    expect(mailStore.select('inbox', 'mbx').map((row) => row.id)).toEqual(['m2', 'm1'])
+    expect(listed('inbox')).toEqual(['m1', 'm2'])
 
     await mailStore.update(['m2'], { starred: true })
     expect(mailStore.get('m2')?.starred).toBe(true)
     expect(calls).toContain('PATCH /api/messages/m2')
 
     await mailStore.sync()
-    expect(mailStore.select('inbox', 'mbx').map((row) => row.id)).toEqual(['m1'])
+    expect(listed('inbox')).toEqual(['m1'])
     expect(mailStore.get('m1')?.read).toBe(true)
-    expect(mailStore.select('starred', 'mbx')).toEqual([])
+    expect(listed('starred')).toEqual([])
+  })
+
+  test('sends every change, also one made while another is under way, in batches the server accepts', async () => {
+    const sent: Array<{ ids?: Array<string>; status?: string }> = []
+    globalThis.fetch = (async (_input: string | URL | Request, init?: RequestInit) => {
+      if (init?.method === 'PATCH') sent.push(JSON.parse(String(init.body)))
+      await new Promise((resolve) => setTimeout(resolve, 1))
+      return new Response(null, { status: 204 })
+    }) as typeof fetch
+    const many = Array.from({ length: 120 }, (_, index) => `old-${index}`)
+    await Promise.all([mailStore.update(many, { status: 'trash' }), mailStore.update(['m1'], { status: 'sent' })])
+    expect(sent.map((body) => body.ids?.length ?? 1)).toEqual([50, 50, 20, 1])
+    // Only the server knows what became of mail sent from here, so it is asked to restore it.
+    expect(sent.at(-1)).toEqual({ status: 'restore' })
+  })
+
+  test('an answer from before a change does not undo it, and the sync goes again', async () => {
+    const answers: Array<() => void> = []
+    let status = 'archived'
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      if (init?.method === 'PATCH') { status = (JSON.parse(String(init.body)) as { status: string }).status; return new Response(null, { status: 204 }) }
+      if (!String(input).startsWith('/api/messages/sync')) return new Response(null, { status: 204 })
+      const answer = new Response(JSON.stringify({ now: 300, messages: [message({ id: 'm1', status, updatedAt: '2030-01-01T00:00:00.000Z' })], deleted: [], full: false, truncated: false, mailboxIds: ['mbx'] }), { headers: { 'Content-Type': 'application/json' } })
+      await new Promise<void>((resolve) => answers.push(resolve))
+      return answer
+    }) as typeof fetch
+    const synced = mailStore.sync()
+    while (answers.length < 1) await new Promise((resolve) => setTimeout(resolve, 1))
+    await mailStore.update(['m1'], { status: 'received' })
+    void mailStore.sync()
+    answers[0]()
+    while (answers.length < 2) await new Promise((resolve) => setTimeout(resolve, 1))
+    expect(mailStore.get('m1')?.status).toBe('received')
+    answers[1]()
+    await synced
+    expect(mailStore.get('m1')?.status).toBe('received')
+  })
+
+  test('takes in search results the sync never reached', async () => {
+    await mailStore.remember([message({ id: 'ancient', createdAt: '2019-01-01T00:00:00.000Z' })])
+    expect(mailStore.get('ancient')?.id).toBe('ancient')
   })
 })

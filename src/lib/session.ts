@@ -3,9 +3,13 @@ import { createServerFn } from '@tanstack/react-start'
 import { getRequest } from '@tanstack/react-start/server'
 import { auth } from './auth'
 
-export const getSession = createServerFn({ method: 'GET' }).handler(() =>
-  auth.api.getSession({ headers: getRequest().headers }),
-)
+/** Who is signed in, as far as the pages need to know. */
+export type SignedInUser = { name: string; email: string; role: string | null }
+
+export const getSignedInUser = createServerFn({ method: 'GET' }).handler(async (): Promise<SignedInUser | null> => {
+  const session = await auth.api.getSession({ headers: getRequest().headers })
+  return session ? { name: session.user.name, email: session.user.email, role: session.user.role ?? null } : null
+})
 
 /**
  * Redirects to /login when there is no session. If the session check itself fails (offline, server
@@ -13,10 +17,12 @@ export const getSession = createServerFn({ method: 'GET' }).handler(() =>
  */
 export async function ensureSignedIn() {
   try {
-    if (!(await getSession())) throw redirect({ to: '/login' })
+    const user = await getSignedInUser()
+    if (!user) throw redirect({ to: '/login' })
+    return user
   } catch (error) {
     if (isRedirect(error)) throw error
-    if (typeof navigator !== 'undefined' && !navigator.onLine) return
+    if (typeof navigator !== 'undefined' && !navigator.onLine) return undefined
     throw error
   }
 }

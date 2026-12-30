@@ -9,7 +9,8 @@ QiberMail is a self-hosted, mobile-ready email application for custom domains on
 - Cloudflare Email Routing/Sending, D1, R2, Queues, Durable Objects, Workflows and Rate Limiting
 - first-run domain/admin/mailbox setup; closed registration afterwards
 - personal and shared mailboxes with read-only, send-as, on-behalf and full-access delegation
-- inbox, sent, drafts with autosave, stars, snooze, archive, spam, trash, custom folders and search
+- a Gmail-like mailbox: conversations, inbox tabs, stars, snooze, archive, spam, trash, folders, search, drafts with autosave, inline replies, undo, Gmail's keyboard shortcuts, and swipe gestures on phones
+- density, reading pane, theme and language per device
 - attachments, reply/forward, signatures, automatic replies, forwarding and scheduled sending
 - mailbox and domain routing rules, aliases, contacts/blocklist, templates and calendar
 - scoped API keys, v1 message/send APIs, HMAC-signed retrying webhooks and audit log
@@ -51,7 +52,7 @@ Put the Better Auth secret, canonical `BETTER_AUTH_URL`, matching VAPID key pair
 2. **Set the secrets** when prompted (or afterwards under *Workers → qibermail → Settings → Variables*): `BETTER_AUTH_SECRET` (`openssl rand -base64 48`), `BETTER_AUTH_URL` (the public HTTPS URL of the deployed app), `CF_TOKEN`, `VAPID_SUBJECT` (a `mailto:` address) and the `VAPID_PUBLIC_KEY`/`VAPID_PRIVATE_KEY` pair from `bunx web-push generate-vapid-keys`. `TURNSTILE_SECRET_KEY` and `VITE_TURNSTILE_SITE_KEY` are optional but recommended. `TYPESAFE_API_KEY` is optional too: with it, QiberMail asks a [TypeSafe](https://typesafe.ai) judgment model one question set per inbound message and uses the answers to sort the inbox into tabs, decide what is worth a push notification, weigh the spam score, surface a one-time login code and flag deceptive requests; it also drafts inbox rules from a sentence, ranks phrase searches and reads the appointment out of a message. Without it the inbox stays a single list and spam filtering falls back to Workers AI.
 3. **Complete setup.** Open the deployed URL and follow `/setup` to connect the first domain and create the administrator.
 
-Every build is stamped with the commit it was built from and when. The account menu at the foot of the sidebar shows the running version, linked to the commit on GitHub, and `/api/version` returns the same for the Worker. An open tab notices a newer deploy when its realtime connection reconnects or it returns to the foreground, and offers a refresh; nothing reloads on its own.
+Every build is stamped with the commit it was built from and when. The account menu behind the avatar shows the running version, linked to the commit on GitHub, and `/api/version` returns the same for the Worker. An open tab notices a newer deploy when its realtime connection reconnects or it returns to the foreground, and offers a refresh; nothing reloads on its own.
 
 `CF_TOKEN` is a runtime token QiberMail uses to provision Cloudflare for the domains you connect. It is separate from the token Cloudflare uses to deploy the app, and it needs these permissions:
 
@@ -104,13 +105,13 @@ Open the deployed HTTPS URL. `/setup` creates the first administrator, provision
 
 ## Install and enable phone notifications
 
-On Android, open the deployed HTTPS site and choose **Install app**. On iPhone/iPad, open it in Safari, choose **Share → Add to Home Screen**, then launch that installed app. Press the bell button inside QiberMail to grant notification permission; iOS only exposes Web Push permission from an installed Home Screen web app and a direct user action.
+On Android, open the deployed HTTPS site and choose **Install app**. On iPhone/iPad, open it in Safari, choose **Share → Add to Home Screen**, then launch that installed app. Then switch on **Push notifications** under **Settings → Appearance and notifications** to grant permission; iOS only exposes Web Push permission from an installed Home Screen web app and a direct user action.
 
 Each browser/device has its own subscription. A saved inbound email notifies the mailbox owner and delegated users. The payload contains sender, subject, deep-link message ID and unread badge count—never the body or snippet. Expired subscriptions are removed automatically, and push failure cannot retry or duplicate inbound mail storage.
 
 ## API
 
-Create a key under **Tools → API keys** and copy it immediately. Keys are stored as SHA-256 digests and can have `messages:read` and/or `messages:send` scopes.
+Create a key under **Settings → API keys** and copy it immediately. Keys are stored as SHA-256 digests and can have `messages:read` and/or `messages:send` scopes.
 
 ```bash
 curl -H "Authorization: Bearer qbm_..." \

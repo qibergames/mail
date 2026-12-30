@@ -28,7 +28,8 @@ export function AppVersion({ className }: { className?: string }) {
       <Trans id="New version available, refresh" />
     </button>
   }
-  return <p className={cn('truncate px-2 text-xs text-muted-foreground', className)} title={title}>
+  // The server formats the time in its own zone, so the two renders may differ.
+  return <p suppressHydrationWarning className={cn('truncate px-2 text-xs text-muted-foreground', className)} title={title}>
     {age ? <Trans id="Updated {time}" values={{ time: age }} /> : <Trans id="Version" />}
     {' · '}
     {url ? <a href={url} target="_blank" rel="noreferrer" className="font-mono hover:underline">{sha}</a> : <span className="font-mono">{sha}</span>}
@@ -39,8 +40,8 @@ export function AppVersion({ className }: { className?: string }) {
 export function UpdateNotice() {
   const updateAvailable = useUpdateAvailable()
   if (!updateAvailable) return null
-  return <div role="status" className="fixed inset-x-0 bottom-4 z-50 flex justify-center px-4">
-    <div className="flex items-center gap-3 rounded-full border bg-popover py-2 pr-2 pl-4 text-sm text-popover-foreground shadow-xl">
+  return <div role="status" className="pointer-events-none fixed inset-x-0 bottom-24 z-50 flex justify-center px-4 md:bottom-4">
+    <div className="pointer-events-auto flex items-center gap-3 rounded-full bg-popover py-2 pr-2 pl-4 text-sm text-popover-foreground shadow-window">
       <Trans id="A new version of QiberMail is available." />
       <Button size="sm" className="rounded-full" onClick={() => location.reload()}><RefreshCw /><Trans id="Refresh" /></Button>
     </div>

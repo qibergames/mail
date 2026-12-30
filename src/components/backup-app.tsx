@@ -1,107 +1,116 @@
 import { Trans, useLingui } from '@lingui/react'
-import { AlertCircle, CheckCircle2, Clock3, DatabaseBackup, Download, LoaderCircle, Play, RefreshCw, Save, Upload } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
-import { CheckboxField, EmptyState, Field, Loading, SectionHeader, SelectField, StatusBanner } from './section-ui'
+import { AlertCircle, CheckCircle2, Clock3, DatabaseBackup, Download, LoaderCircle, Upload } from 'lucide-react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import type { Status } from './section-ui'
+import { Badge, CheckboxField, EmptyState, Field, FormActions, List, ListItem, Loading, Section, SectionHeader, SelectField, StatusBanner } from './section-ui'
 import { Button } from './ui/button'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from './ui/card'
-import { cn } from '@/lib/utils'
+import { Switch } from './ui/checkbox'
+import { api, sendJson } from '@/lib/api'
+import { cn, formatSize } from '@/lib/utils'
 
 type Backup = { id: string; status: 'queued' | 'running' | 'completed' | 'failed'; trigger: 'manual' | 'scheduled'; filename: string | null; size: number | null; error: string | null; createdAt: string }
-type BackupData = { settings: { enabled: boolean; scheduleType: 'daily' | 'weekly' | 'monthly'; scheduleValue: number | null; retentionEnabled: boolean; retentionDays: number } | null; backups: Array<Backup> }
+type BackupSettings = { enabled: boolean; scheduleType: 'daily' | 'weekly' | 'monthly'; scheduleValue: number | null; retentionEnabled: boolean; retentionDays: number }
+type BackupData = { settings: BackupSettings | null; backups: Array<Backup> }
+
+const statusLabels: Record<Backup['status'], string> = { queued: 'Queued', running: 'Running', completed: 'Completed', failed: 'Failed' }
 
 export function BackupApp() {
   const { i18n } = useLingui()
   const restoreInput = useRef<HTMLInputElement>(null)
   const [data, setData] = useState<BackupData | null>(null)
-  const [error, setError] = useState('')
-  const [status, setStatus] = useState('')
-  const [busy, setBusy] = useState('')
+  const [status, setStatus] = useState<Status>(null)
+  const [busy, setBusy] = useState<'create' | 'restore' | 'settings' | null>(null)
 
-  async function load() {
-    const response = await fetch('/api/backups')
-    const result = await response.json<BackupData & { error?: string }>().catch(() => null)
-    if (!response.ok || !result) return setError(result?.error || i18n._('Failed to load backups'))
+  const load = useCallback(async () => {
+    const response = await api('/api/backups').catch(() => null)
+    const result = await response?.json<BackupData & { error?: string }>().catch(() => null)
+    if (!response?.ok || !result) return setStatus({ tone: 'error', text: result?.error || i18n._('Failed to load backups') })
     setData(result)
-    setError('')
-  }
+  }, [i18n])
+  useEffect(() => { void load() }, [load])
 
-  useEffect(() => { void load() }, [])
+  const running = data?.backups.some((backup) => backup.status === 'queued' || backup.status === 'running')
   useEffect(() => {
-    if (!data?.backups.some((backup) => backup.status === 'queued' || backup.status === 'running')) return
+    if (!running) return
     const timer = setTimeout(() => void load(), 3000)
     return () => clearTimeout(timer)
-  }, [data])
+  }, [data, running, load])
+
+  async function run(kind: 'create' | 'restore' | 'settings', request: () => Promise<Response | null>, failure: string) {
+    setBusy(kind)
+    setStatus(null)
+    const response = await request()
+    const result = await response?.json<{ error?: string }>().catch(() => null)
+    setBusy(null)
+    if (!response?.ok) setStatus({ tone: 'error', text: result?.error || i18n._(failure) })
+    return Boolean(response?.ok)
+  }
 
   async function createBackup() {
-    setBusy('create'); setError(''); setStatus('')
-    const response = await fetch('/api/backups', { method: 'POST' })
-    const result = await response.json<{ error?: string }>().catch(() => null)
-    setBusy('')
-    if (!response.ok) return setError(result?.error || i18n._('Backup failed'))
-    setStatus(i18n._('Backup started'))
+    if (!(await run('create', () => api('/api/backups', { method: 'POST' }).catch(() => null), 'Backup failed'))) return
+    setStatus({ tone: 'success', text: i18n._('Backup started') })
     await load()
   }
 
   async function restore(file: File) {
-    setBusy('restore'); setError(''); setStatus('')
-    const response = await fetch('/api/backups', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: file })
-    const result = await response.json<{ error?: string }>().catch(() => null)
-    setBusy('')
-    if (!response.ok) return setError(result?.error || i18n._('Restore failed'))
-    location.assign('/login')
+    if (!confirm(i18n._('Restore this backup? Current data will be replaced.'))) return
+    if (await run('restore', () => api('/api/backups', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: file }).catch(() => null), 'Restore failed')) location.assign('/login')
   }
 
-  async function saveSettings(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault(); setBusy('settings'); setError(''); setStatus('')
-    const form = new FormData(event.currentTarget)
-    const response = await fetch('/api/backups', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled: form.get('enabled') === 'on', scheduleType: form.get('scheduleType'), scheduleValue: form.get('scheduleValue') ? Number(form.get('scheduleValue')) : null, retentionEnabled: form.get('retentionEnabled') === 'on', retentionDays: Number(form.get('retentionDays')) }) })
-    const result = await response.json<{ error?: string }>().catch(() => null)
-    setBusy('')
-    if (!response.ok) return setError(result?.error || i18n._('Save failed'))
-    setStatus(i18n._('Saved'))
+  async function saveSettings(settings: BackupSettings) {
+    if (!(await run('settings', () => sendJson('PATCH', '/api/backups', settings), 'Save failed'))) return
+    setStatus({ tone: 'success', text: i18n._('Saved') })
     await load()
   }
 
-  if (!data && !error) return <Loading />
-
-  return <div className="space-y-4 md:space-y-5">
-    <SectionHeader icon={DatabaseBackup} title="Backup and restore" description="D1 backups are encrypted in transit and stored in the configured private R2 bucket.">
-      <div className="flex shrink-0 flex-wrap gap-2">
-        <input ref={restoreInput} className="sr-only" type="file" accept="application/json,.json" onChange={(event) => { const file = event.target.files?.[0]; event.currentTarget.value = ''; if (file && confirm(i18n._('Restore this backup? Current data will be replaced.'))) void restore(file) }} />
-        <Button variant="outline" disabled={Boolean(busy)} onClick={() => restoreInput.current?.click()}>{busy === 'restore' ? <LoaderCircle className="animate-spin" /> : <Upload />}<Trans id="Restore backup" /></Button>
-        <Button disabled={Boolean(busy)} onClick={createBackup}>{busy === 'create' ? <LoaderCircle className="animate-spin" /> : <Play />}<Trans id="Create backup" /></Button>
-      </div>
+  if (!data && !status) return <Loading />
+  return <>
+    <SectionHeader title="Backup and restore" description="D1 backups are encrypted in transit and stored in the configured private R2 bucket.">
+      <input ref={restoreInput} className="sr-only" type="file" tabIndex={-1} aria-hidden="true" accept="application/json,.json" onChange={(event) => { const file = event.target.files?.[0]; event.currentTarget.value = ''; if (file) void restore(file) }} />
+      <Button variant="outline" disabled={busy !== null} onClick={() => restoreInput.current?.click()}>{busy === 'restore' ? <LoaderCircle className="animate-spin" /> : <Upload />}<Trans id="Restore backup" /></Button>
+      <Button disabled={busy !== null} onClick={() => void createBackup()}>{busy === 'create' && <LoaderCircle className="animate-spin" />}<Trans id="Create backup" /></Button>
     </SectionHeader>
+    <StatusBanner status={status} />
 
-    <StatusBanner status={error ? { tone: 'error', text: error } : status ? { tone: 'success', text: status } : null} />
+    {data && <>
+      {data.backups.length === 0
+        ? <EmptyState icon={DatabaseBackup}><Trans id="No backups yet." /></EmptyState>
+        : <List label={i18n._('Backup history')}>{data.backups.map((backup) => <ListItem
+          key={backup.id}
+          leading={backup.status === 'completed' ? <CheckCircle2 className="size-5 shrink-0 text-success" /> : backup.status === 'failed' ? <AlertCircle className="size-5 shrink-0 text-danger" /> : <Clock3 className={cn('size-5 shrink-0 text-muted-foreground', backup.status === 'running' && 'animate-pulse')} />}
+          title={new Date(backup.createdAt).toLocaleString(i18n.locale, { dateStyle: 'long', timeStyle: 'short' })}
+          description={[i18n._(backup.trigger === 'manual' ? 'Manual' : 'Scheduled'), backup.size === null ? null : formatSize(backup.size), backup.filename].filter(Boolean).join(' · ')}
+          meta={backup.error && <p className="text-xs break-words text-danger">{backup.error}</p>}
+          badges={backup.status !== 'completed' && <Badge danger={backup.status === 'failed'}><Trans id={statusLabels[backup.status]} /></Badge>}
+          actions={backup.status === 'completed' && <Button asChild variant="ghost" size="sm"><a href={`/api/backups/${backup.id}`}><Download /><Trans id="Download" /></a></Button>}
+        />)}</List>}
+      <Section title="Backup settings" description="Automatic backups run at 02:00 UTC."><BackupForm settings={data.settings} busy={busy !== null} onSave={saveSettings} /></Section>
+    </>}
+  </>
+}
 
-    {data && <div className="grid gap-4 md:gap-5 xl:grid-cols-[minmax(0,1fr)_20rem]">
-      <Card className="overflow-hidden rounded-2xl">
-        <CardHeader className="flex-row items-center border-b pb-4"><div><CardTitle className="text-xl"><Trans id="Backup history" /></CardTitle><CardDescription><Trans id="Completed backups can be downloaded as JSON." /></CardDescription></div><Button className="ml-auto" size="icon" variant="ghost" onClick={load} aria-label={i18n._('Refresh')} title={i18n._('Refresh')}><RefreshCw /></Button></CardHeader>
-        <CardContent className="grid gap-3 p-4">
-          {data.backups.length === 0 && <EmptyState icon={DatabaseBackup}><Trans id="No backups yet." /></EmptyState>}
-          {data.backups.map((backup) => <article key={backup.id} className="flex flex-col gap-3 rounded-xl border bg-background p-4 shadow-xs sm:flex-row sm:items-center">
-            <span className={cn('grid size-10 shrink-0 place-items-center rounded-xl', backup.status === 'completed' ? 'bg-emerald-500/10 text-emerald-600' : backup.status === 'failed' ? 'bg-red-500/10 text-red-600' : 'bg-primary/10 text-primary')}>{backup.status === 'completed' ? <CheckCircle2 /> : backup.status === 'failed' ? <AlertCircle /> : <Clock3 className={backup.status === 'running' ? 'animate-pulse' : ''} />}</span>
-            <div className="min-w-0 flex-1"><h3 className="truncate font-medium">{backup.filename ?? backup.id}</h3><p className="text-xs text-muted-foreground">{backup.trigger} · {new Date(backup.createdAt).toLocaleString(i18n.locale)}{backup.size !== null && ` · ${(backup.size / 1024).toFixed(1)} KB`}</p>{backup.error && <p className="mt-1 break-words text-xs text-red-600">{backup.error}</p>}</div>
-            <span className={cn('w-fit rounded-full border px-2.5 py-1 text-xs font-medium', backup.status === 'completed' && 'border-emerald-500/30 bg-emerald-500/10 text-emerald-600', backup.status === 'failed' && 'border-red-500/30 bg-red-500/10 text-red-600', (backup.status === 'queued' || backup.status === 'running') && 'border-primary/30 bg-primary/10 text-primary')}>{i18n._(backup.status)}</span>
-            {backup.status === 'completed' && <Button asChild variant="outline" size="sm"><a href={`/api/backups/${backup.id}`}><Download /><Trans id="Download" /></a></Button>}
-          </article>)}
-        </CardContent>
-      </Card>
-
-      <Card className="h-fit rounded-2xl">
-        <CardHeader><CardTitle className="text-xl"><Trans id="Backup settings" /></CardTitle><CardDescription><Trans id="Automatic backups run at 02:00 UTC." /></CardDescription></CardHeader>
-        <CardContent>
-          <form className="grid gap-4" onSubmit={saveSettings}>
-            <CheckboxField label="Scheduled backups" name="enabled" defaultChecked={data.settings?.enabled} />
-            <SelectField label="Schedule" name="scheduleType" defaultValue={data.settings?.scheduleType ?? 'daily'} options={['daily', 'weekly', 'monthly']} />
-            <Field label="Day value" name="scheduleValue" type="number" min={0} max={31} defaultValue={data.settings?.scheduleValue ?? ''} />
-            <div className="border-t pt-4"><CheckboxField label="Delete expired backups" name="retentionEnabled" defaultChecked={data.settings?.retentionEnabled} /></div>
-            <Field label="Retention days" name="retentionDays" type="number" min={1} max={3650} defaultValue={data.settings?.retentionDays ?? 30} />
-            <Button disabled={Boolean(busy)}>{busy === 'settings' ? <LoaderCircle className="animate-spin" /> : <Save />}<Trans id="Save" /></Button>
-          </form>
-        </CardContent>
-      </Card>
-    </div>}
-  </div>
+function BackupForm({ settings, busy, onSave }: { settings: BackupSettings | null; busy: boolean; onSave: (settings: BackupSettings) => Promise<void> }) {
+  const { i18n } = useLingui()
+  const [enabled, setEnabled] = useState(settings?.enabled ?? false)
+  const [schedule, setSchedule] = useState(settings?.scheduleType ?? 'daily')
+  const [expire, setExpire] = useState(settings?.retentionEnabled ?? false)
+  // 2024-01-07 was a Sunday, day 0 of the week for the scheduler too.
+  const weekdays = Array.from({ length: 7 }, (_, day): [string, string] => [String(day), new Date(2024, 0, 7 + day).toLocaleDateString(i18n.locale, { weekday: 'long' })])
+  return (
+    <form className="grid gap-4 sm:grid-cols-2" onSubmit={(event) => {
+      event.preventDefault()
+      const form = new FormData(event.currentTarget)
+      void onSave({ enabled, scheduleType: schedule, scheduleValue: form.get('scheduleValue') ? Number(form.get('scheduleValue')) : null, retentionEnabled: expire, retentionDays: Number(form.get('retentionDays')) })
+    }}>
+      <label className="flex cursor-pointer items-center justify-between gap-4 text-sm font-medium sm:col-span-full"><Trans id="Scheduled backups" /><Switch checked={enabled} onChange={(event) => setEnabled(event.target.checked)} /></label>
+      <div className={cn('contents', !enabled && '[&>*]:hidden')}>
+        <SelectField label="Schedule" name="scheduleType" value={schedule} onChange={(event) => setSchedule(event.target.value as BackupSettings['scheduleType'])} options={[['daily', i18n._('Daily')], ['weekly', i18n._('Weekly')], ['monthly', i18n._('Monthly')]]} />
+        {schedule === 'weekly' && <SelectField label="Day" name="scheduleValue" defaultValue={String(settings?.scheduleValue ?? 1)} options={weekdays} />}
+        {schedule === 'monthly' && <Field label="Day of the month" name="scheduleValue" type="number" min={1} max={31} defaultValue={settings?.scheduleValue || 1} />}
+      </div>
+      <CheckboxField label="Delete expired backups" checked={expire} onChange={(event) => setExpire(event.target.checked)} className="sm:col-span-full" />
+      <Field label="Retention days" name="retentionDays" type="number" min={1} max={3650} defaultValue={settings?.retentionDays ?? 30} className={cn(!expire && 'hidden')} />
+      <FormActions busy={busy} label="Save" />
+    </form>
+  )
 }

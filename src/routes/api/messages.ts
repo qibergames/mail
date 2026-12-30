@@ -1,5 +1,5 @@
 import { createFileRoute } from '@tanstack/react-router'
-import { and, desc, eq, gt, inArray, isNull, like, lte, or } from 'drizzle-orm'
+import { and, desc, eq, gt, inArray, isNull, like, lte, notInArray, or } from 'drizzle-orm'
 import { env } from 'cloudflare:workers'
 import { getDb } from '@/db'
 import { messages } from '@/db/schema'
@@ -40,7 +40,9 @@ export const Route = createFileRoute('/api/messages')({
                   ? [eq(messages.status, view)]
                   : folderId
                     ? [eq(messages.folderId, folderId)]
-                    : [eq(messages.status, 'received'), or(isNull(messages.snoozedUntil), lte(messages.snoozedUntil, new Date()))!]
+                    : view === 'all'
+                      ? [notInArray(messages.status, ['spam', 'trash'])]
+                      : [eq(messages.status, 'received'), or(isNull(messages.snoozedUntil), lte(messages.snoozedUntil, new Date()))!]
         const matches = (term: string) => or(like(messages.subject, `%${term}%`), like(messages.fromAddr, `%${term}%`), like(messages.toAddr, `%${term}%`), like(messages.textBody, `%${term}%`))!
         // A phrase is a question rather than a substring: widen the candidates to any of its words and let the
         // judgment order them. Without a judgment model the phrase itself still has to appear.

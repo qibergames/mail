@@ -22,6 +22,9 @@ function applyTheme(theme: Theme) {
   root.classList.remove('light', 'dark')
   root.classList.add(resolved)
   root.style.colorScheme = resolved
+  // The browser's own bar around the app takes the page's colour.
+  const bar = getComputedStyle(document.body).backgroundColor
+  for (const meta of document.querySelectorAll('meta[name="theme-color"]')) meta.setAttribute('content', bar)
 }
 
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
