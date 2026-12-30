@@ -1,11 +1,42 @@
 @import "tailwindcss";
 @import "tw-animate-css";
 
+/* Only Latin letters come with the app; anything else is drawn with the device's own fonts. The package's own style
+   sheet would add two dozen more scripts, one of them inlined as a data: URL that the content policy blocks. */
+@font-face {
+  font-family: "Google Sans Variable";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 400 700;
+  src: url("@fontsource-variable/google-sans/files/google-sans-latin-ext-wght-normal.woff2") format("woff2-variations");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+
+@font-face {
+  font-family: "Google Sans Variable";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 400 700;
+  src: url("@fontsource-variable/google-sans/files/google-sans-latin-wght-normal.woff2") format("woff2-variations");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
 @custom-variant dark (&:where(.dark, .dark *));
+
+/* The collapsed desktop sidebar. Set on <html> before first paint (see app-shell.tsx), so a reload never flashes the wide one. */
+@custom-variant rail {
+  @media (width >= 48rem) {
+    &:where([data-sidebar="collapsed"] *) {
+      @slot;
+    }
+  }
+}
 
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
+  --color-canvas: var(--canvas);
+  --color-field: var(--field);
   --color-card: var(--card);
   --color-card-foreground: var(--card-foreground);
   --color-popover: var(--popover);
@@ -14,72 +45,122 @@
   --color-primary-foreground: var(--primary-foreground);
   --color-secondary: var(--secondary);
   --color-secondary-foreground: var(--secondary-foreground);
+  --color-compose: var(--compose);
+  --color-compose-foreground: var(--compose-foreground);
   --color-muted: var(--muted);
   --color-muted-foreground: var(--muted-foreground);
   --color-accent: var(--accent);
   --color-accent-foreground: var(--accent-foreground);
+  --color-row-read: var(--row-read);
+  --color-row-selected: var(--row-selected);
+  --color-star: var(--star);
+  --color-danger: var(--danger);
+  --color-danger-foreground: var(--danger-foreground);
+  --color-destructive: var(--danger);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+  --color-snackbar: var(--snackbar);
+  --color-snackbar-foreground: var(--snackbar-foreground);
+  --color-snackbar-action: var(--snackbar-action);
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);
-  --color-sidebar: var(--sidebar);
-  --color-sidebar-foreground: var(--sidebar-foreground);
-  --radius-sm: calc(var(--radius) * 0.6);
-  --radius-md: calc(var(--radius) * 0.8);
+  --radius-sm: calc(var(--radius) * 0.5);
+  --radius-md: calc(var(--radius) * 0.75);
   --radius-lg: var(--radius);
-  --radius-xl: calc(var(--radius) * 1.4);
-  --radius-2xl: calc(var(--radius) * 1.8);
-  --radius-3xl: calc(var(--radius) * 2.2);
-  --font-sans: Inter, ui-sans-serif, system-ui, sans-serif;
+  --radius-xl: calc(var(--radius) * 1.5);
+  --radius-2xl: calc(var(--radius) * 2);
+  --radius-3xl: calc(var(--radius) * 3);
+  --shadow-row: var(--elevation-row);
+  --shadow-menu: var(--elevation-menu);
+  --shadow-window: var(--elevation-window);
+  --font-sans: "Google Sans Variable", ui-sans-serif, system-ui, sans-serif;
 }
 
 :root {
-  --radius: 0.75rem;
+  --radius: 0.5rem;
   --background: oklch(1 0 0);
-  --foreground: oklch(0.18 0.01 260);
+  --foreground: oklch(0.239 0 0);
+  /* Page behind the white work surface; the sidebar and the top bar sit directly on it. */
+  --canvas: oklch(0.979 0.006 265);
+  --field: oklch(0.948 0.012 260);
   --card: oklch(1 0 0);
   --card-foreground: var(--foreground);
   --popover: var(--card);
   --popover-foreground: var(--foreground);
-  --primary: oklch(0.55 0.22 260);
-  --primary-foreground: oklch(0.99 0 0);
-  --secondary: oklch(0.94 0.025 260);
-  --secondary-foreground: oklch(0.3 0.08 260);
-  --muted: oklch(0.96 0.012 260);
-  --muted-foreground: oklch(0.52 0.02 260);
-  --accent: oklch(0.93 0.035 260);
+  --primary: oklch(0.495 0.199 261);
+  --primary-foreground: oklch(1 0 0);
+  --secondary: oklch(0.912 0.04 260);
+  --secondary-foreground: oklch(0.246 0.087 260);
+  --compose: oklch(0.909 0.051 237);
+  --compose-foreground: oklch(0.224 0.059 247);
+  --muted: oklch(0.965 0.007 260);
+  --muted-foreground: oklch(0.469 0.01 254);
+  /* Hover and highlight wash: translucent, so it reads the same on every surface. */
+  --accent: oklch(0.35 0.02 260 / 9%);
   --accent-foreground: var(--foreground);
-  --border: oklch(0.9 0.015 260);
-  --input: var(--border);
+  --row-read: oklch(0.972 0.009 258);
+  --row-selected: oklch(0.885 0.057 257);
+  --star: oklch(0.78 0.165 78);
+  /* Inbox tabs other than the main one, in Gmail's colours. */
+  --promotions: oklch(0.52 0.13 150);
+  --social: oklch(0.55 0.16 255);
+  --forums: oklch(0.52 0.19 300);
+  --danger: oklch(0.501 0.178 29);
+  --danger-foreground: oklch(1 0 0);
+  --success: oklch(0.467 0.125 148);
+  --warning: oklch(0.479 0.112 60);
+  --snackbar: oklch(0.27 0.006 260);
+  --snackbar-foreground: oklch(0.96 0 0);
+  --snackbar-action: oklch(0.825 0.08 260);
+  --border: oklch(0.921 0.01 262);
+  --input: oklch(0.8 0.012 260);
   --ring: var(--primary);
-  --sidebar: oklch(0.965 0.012 260);
-  --sidebar-foreground: var(--foreground);
+  --elevation-row: inset 1px 0 0 oklch(0.88 0.004 260), inset -1px 0 0 oklch(0.88 0.004 260), 0 1px 2px oklch(0.35 0.01 260 / 28%), 0 1px 3px 1px oklch(0.35 0.01 260 / 14%);
+  --elevation-menu: 0 1px 2px oklch(0.35 0.01 260 / 24%), 0 3px 10px 2px oklch(0.35 0.01 260 / 13%);
+  --elevation-window: 0 2px 6px oklch(0.35 0.01 260 / 18%), 0 10px 28px 2px oklch(0.35 0.01 260 / 22%);
 }
 
 .dark {
-  --background: oklch(0.17 0.015 260);
-  --foreground: oklch(0.96 0.01 260);
-  --card: oklch(0.21 0.016 260);
-  --card-foreground: var(--foreground);
-  --popover: var(--card);
-  --popover-foreground: var(--foreground);
-  --primary: oklch(0.7 0.16 255);
-  --primary-foreground: oklch(0.17 0.02 260);
-  --secondary: oklch(0.28 0.025 260);
-  --secondary-foreground: var(--foreground);
-  --muted: oklch(0.24 0.018 260);
-  --muted-foreground: oklch(0.7 0.02 260);
-  --accent: oklch(0.3 0.04 260);
-  --accent-foreground: var(--foreground);
-  --border: oklch(1 0 0 / 12%);
-  --input: oklch(1 0 0 / 16%);
-  --ring: var(--primary);
-  --sidebar: oklch(0.14 0.016 260);
-  --sidebar-foreground: var(--foreground);
+  --background: oklch(0.23 0.007 258);
+  --foreground: oklch(0.922 0.004 271);
+  --canvas: oklch(0.186 0.007 258);
+  --field: oklch(0.288 0.01 261);
+  --card: oklch(0.23 0.007 258);
+  --popover: oklch(0.275 0.009 256);
+  --primary: oklch(0.825 0.08 260);
+  --primary-foreground: oklch(0.321 0.121 260);
+  --secondary: oklch(0.351 0.054 260);
+  --secondary-foreground: oklch(0.912 0.04 260);
+  --compose: oklch(0.396 0.093 246);
+  --compose-foreground: oklch(0.92 0.041 246);
+  --muted: oklch(0.268 0.008 258);
+  --muted-foreground: oklch(0.74 0.01 258);
+  --accent: oklch(0.95 0.01 260 / 10%);
+  --row-read: oklch(0.208 0.007 258);
+  --row-selected: oklch(0.342 0.06 251);
+  --star: oklch(0.84 0.15 85);
+  --promotions: oklch(0.77 0.13 152);
+  --social: oklch(0.78 0.1 235);
+  --forums: oklch(0.78 0.11 305);
+  --danger: oklch(0.8 0.095 22);
+  --danger-foreground: oklch(0.25 0.08 25);
+  --success: oklch(0.774 0.104 152);
+  --warning: oklch(0.846 0.126 74);
+  --snackbar: oklch(0.92 0.004 271);
+  --snackbar-foreground: oklch(0.25 0.006 260);
+  --snackbar-action: oklch(0.495 0.199 261);
+  --border: oklch(0.316 0.01 261);
+  --input: oklch(0.45 0.012 260);
+  --elevation-row: inset 1px 0 0 oklch(0.4 0.01 260), inset -1px 0 0 oklch(0.4 0.01 260), 0 1px 4px 1px oklch(0 0 0 / 55%);
+  --elevation-menu: 0 2px 4px oklch(0 0 0 / 40%), 0 4px 14px 2px oklch(0 0 0 / 34%);
+  --elevation-window: 0 2px 8px oklch(0 0 0 / 45%), 0 12px 34px 2px oklch(0 0 0 / 50%);
 }
 
 @layer base {
   * {
     @apply border-border outline-ring/50;
+    scrollbar-color: color-mix(in oklab, var(--foreground) 24%, transparent) transparent;
   }
 
   html,
@@ -88,11 +169,33 @@
   }
 
   body {
-    @apply m-0 bg-background font-sans text-foreground antialiased;
+    @apply m-0 bg-canvas font-sans text-foreground antialiased;
+    caret-color: var(--primary);
+  }
+
+  ::selection {
+    background: color-mix(in oklab, var(--primary) 24%, transparent);
   }
 
   button,
   a {
     -webkit-tap-highlight-color: transparent;
+  }
+
+  button:not(:disabled),
+  summary,
+  [role="menuitem"],
+  [role="menuitemradio"] {
+    cursor: pointer;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
   }
 }

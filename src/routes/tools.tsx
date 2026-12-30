@@ -1,20 +1,13 @@
 import { createFileRoute, redirect } from '@tanstack/react-router'
-import { CalendarDays, ContactRound, FileText, Import, KeyRound, Webhook } from 'lucide-react'
 import { SectionShell } from '@/components/section-shell'
-import { getSession } from '@/lib/session'
+import { ensureSignedIn } from '@/lib/session'
+import type { SignedInUser } from '@/lib/session'
 
 export const Route = createFileRoute('/tools')({
-  beforeLoad: async ({ location }) => {
-    const session = await getSession()
-    if (!session) throw redirect({ to: '/login' })
+  beforeLoad: async ({ location, cause }): Promise<{ user?: SignedInUser }> => {
+    const user = cause === 'enter' ? await ensureSignedIn() : undefined
     if (location.pathname === '/tools') throw redirect({ to: '/tools/$section', params: { section: 'contacts' } })
+    return { user }
   },
-  component: () => <SectionShell area="tools" title="Tools" items={[
-    { section: 'contacts', label: 'Contacts and blocklist', group: 'Productivity', icon: ContactRound },
-    { section: 'templates', label: 'Templates', group: 'Productivity', icon: FileText },
-    { section: 'calendar', label: 'Calendar', group: 'Productivity', icon: CalendarDays },
-    { section: 'api-keys', label: 'API keys', group: 'Integrations', icon: KeyRound },
-    { section: 'webhooks', label: 'Webhooks', group: 'Integrations', icon: Webhook },
-    { section: 'import-export', label: 'Mail import and export', group: 'Data', icon: Import },
-  ]} />,
+  component: () => <SectionShell user={Route.useRouteContext().user} />,
 })

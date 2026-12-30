@@ -5,6 +5,7 @@ import PostalMime from 'postal-mime'
 import { getDb } from '@/db'
 import { messageAttachments, messages } from '@/db/schema'
 import { requireSession } from '@/lib/api-auth'
+import { changeMessages, messageChangesSchema } from '@/lib/email/message-changes'
 import { accessibleMailboxIds } from '@/lib/email/outbound'
 import { extractHeaderAddresses, extractSecurityDetails } from '@/lib/email/security'
 import { notifyRealtime } from '@/lib/email/sync'
@@ -43,14 +44,8 @@ export const Route = createFileRoute('/api/messages/$messageId')({
         if (!message?.mailboxId || !(await accessibleMailboxIds(session.user.id)).includes(message.mailboxId)) {
           return new Response('Not found', { status: 404 })
         }
-        const body = await request.json<{ read?: boolean; starred?: boolean; status?: string; snoozedUntil?: string | null }>()
-        const statuses = ['received', 'archived', 'spam', 'trash']
-        await getDb().update(messages).set({
-          ...(typeof body.read === 'boolean' ? { read: body.read } : {}),
-          ...(typeof body.starred === 'boolean' ? { starred: body.starred } : {}),
-          ...(body.status && statuses.includes(body.status) ? { status: body.status } : {}),
-          ...(body.snoozedUntil !== undefined ? { snoozedUntil: body.snoozedUntil ? new Date(body.snoozedUntil) : null } : {}),
-        }).where(eq(messages.id, message.id))
+        const input = messageChangesSchema.safeParse(await request.json().catch(() => null))
+        if (!input.success || !(await changeMessages(getDb(), [message.mailboxId], [message.id], input.data))) return Response.json({ error: 'Invalid change' }, { status: 400 })
         await notifyRealtime(env, [session.user.id], { type: 'message:update', messageId: message.id, mailboxId: message.mailboxId })
         return new Response(null, { status: 204 })
       },

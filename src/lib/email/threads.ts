@@ -15,13 +15,20 @@ export function addressesIn(value: string | null | undefined) {
   return [...(value ?? '').matchAll(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi)].map((match) => match[0].toLowerCase())
 }
 
-type Threadable = { id: string; threadId: string | null; subject: string | null; fromAddr: string; toAddr: string; createdAt: string; read: boolean; starred: boolean }
+type Threadable = { id: string; threadId: string | null; subject: string | null; fromAddr: string; toAddr: string; direction?: 'inbound' | 'outbound'; createdAt: string; read: boolean; starred: boolean }
+
+/** Who a message is exchanged with. Our own address stands on every message, so it says nothing about what belongs together. */
+function correspondents(message: Threadable) {
+  if (message.direction === 'inbound') return addressesIn(message.fromAddr)
+  if (message.direction === 'outbound') return addressesIn(message.toAddr)
+  return [...addressesIn(message.fromAddr), ...addressesIn(message.toAddr)]
+}
 
 export type Thread<T extends Threadable> = { id: string; messages: Array<T>; latest: T; count: number; unread: boolean; starred: boolean; participants: Array<string> }
 
 /**
  * Groups messages into conversations: first by the threadId assigned from mail headers, then merges groups
- * that share a normalized subject and at least one participant address (covers mail without References).
+ * that share a normalized subject and at least one correspondent (covers mail without References).
  */
 export function groupThreads<T extends Threadable>(messages: Array<T>): Array<Thread<T>> {
   const parent = new Map<string, string>()
@@ -41,7 +48,7 @@ export function groupThreads<T extends Threadable>(messages: Array<T>): Array<Th
   for (const message of messages) {
     const subject = normalizeSubject(message.subject)
     if (!subject) continue
-    const addresses = new Set([...addressesIn(message.fromAddr), ...addressesIn(message.toAddr)])
+    const addresses = new Set(correspondents(message))
     const bucket = bySubject.get(subject) ?? []
     for (const other of bucket) {
       if ([...addresses].some((address) => other.addresses.has(address))) union(other.key, keyOf(message))

@@ -19,6 +19,7 @@ export const Route = createFileRoute('/api/mailboxes')({
             localPart: mailboxes.localPart,
             hostname: domains.hostname,
             type: mailboxes.type,
+            userId: mailboxes.userId,
           })
           .from(mailboxes)
           .innerJoin(domains, eq(mailboxes.domainId, domains.id))
@@ -29,8 +30,9 @@ export const Route = createFileRoute('/api/mailboxes')({
           .from(mailboxAliases)
           .innerJoin(domains, eq(mailboxAliases.domainId, domains.id))
           .where(inArray(mailboxAliases.mailboxId, ids))
-        return Response.json(rows.map((row) => ({
+        return Response.json(rows.map(({ userId, ...row }) => ({
           ...row,
+          owned: userId === session.user.id,
           address: `${row.localPart}@${row.hostname}`,
           aliases: aliases.filter((alias) => alias.mailboxId === row.id).map((alias) => ({ id: alias.id, address: `${alias.localPart}@${alias.hostname}` })),
         })))
